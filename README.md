@@ -144,12 +144,12 @@ Verified locally on 2026-11-27:
 - `./mvnw -B test`: **33 tests passed**, no failures or errors (includes the Phase 2 graph and replay unit tests).
 - `./mvnw -B -DskipITs verify`: **build successful**, producing `target/devmind-ai-0.1.0.jar`.
 
-Verified in GitHub Actions on 2026-11-27 (pre-Phase 2 commit):
+Verified in GitHub Actions on 2026-11-27 (Phase 2 commit `bf58604`):
 
-- `./mvnw -B verify`: **22 tests passed** — 20 unit tests and 2 Testcontainers integration tests — with no failures or errors.
-- Flyway applied V1 and V2 to PostgreSQL 16 with pgvector, JPA schema validation passed, and the end-to-end upload/index/retrieve/cite flow succeeded.
+- `./mvnw -B verify`: **41 tests passed** — 33 unit tests and 8 Testcontainers integration tests (2 application, 2 repository intelligence, 4 architecture intelligence) — with no failures or errors.
+- Flyway applied V1–V4 to PostgreSQL 16 with pgvector, JPA schema validation passed, and the end-to-end flows succeeded: ZIP upload and analysis, graph queries, architecture groupings, cycle detection, scenario capture, replay planning, candidate recording and the evidence-only report.
 
-Docker was not installed on the preparation machine, so the Docker image, Compose stack and Testcontainers suites were **not run locally**. Phase 1/2 integration tests (`RepositoryIntelligenceIT`, `ArchitectureIntelligenceIT`) and live Flyway migrations for V3/V4 run under `./mvnw -B verify`; CI provides the Docker daemon and pgvector service needed for them.
+Docker was not installed on the preparation machine, so the Docker image, Compose stack and Testcontainers suites were **not run locally**; CI provided the Docker daemon and pgvector service. The first Phase 2 CI runs caught three defects that local unit tests could not: `Instant` parameters that pgjdbc cannot infer, a JPA parent insert that was flushed after its JDBC children, and a phantom `(default)` package in the PACKAGE view. All three are fixed above.
 
 ## WASKEL architecture intelligence
 
