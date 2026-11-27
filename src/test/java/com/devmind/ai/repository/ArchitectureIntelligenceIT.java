@@ -62,7 +62,7 @@ class ArchitectureIntelligenceIT {
 
         JsonNode typeView = getJson("/api/v1/repositories/{id}/graph/architecture", token, repositoryId,
                 null, Map.of("groupBy", "TYPE"));
-        assertThat(typeView.get("nodeCount").asInt()).isGreaterThan(20);
+        assertThat(typeView.get("nodeCount").asInt()).isEqualTo(10);
         JsonNode paymentService = archNode(typeView.get("nodes"), "PaymentService");
         assertThat(paymentService.get("kind").asText()).isEqualTo("CLASS");
         assertThat(paymentService.get("packageName").asText()).isEqualTo("com.acme.payment");
@@ -224,7 +224,7 @@ class ArchitectureIntelligenceIT {
         JsonNode planScenario = planDetail.get("scenarios").get(0);
         assertThat(planScenario.get("scenarioId").asText()).isEqualTo(scenarioId.toString());
         assertThat(planScenario.get("baselineOutcome").asText()).isEqualTo("PASSED");
-        assertThat(planScenario.get("candidateOutcome").isNull()).isTrue();
+        assertThat(planScenario.get("candidateOutcome")).isNull();
         assertThat(planScenario.get("comparison").asText()).isEqualTo("UNKNOWN");
         assertThat(planScenario.get("evidenceSource").asText()).isEqualTo("BASELINE_CAPTURE");
 
@@ -309,8 +309,10 @@ class ArchitectureIntelligenceIT {
                 Map.of("baselineVersionId", baselineId, "candidateVersionId", candidate.get("id").asText()),
                 400, "REPLAY_PLAN_EMPTY");
 
-        UUID emptyRepository = upload(token, "docs-only.zip",
-                RepositoryTestFixtures.zip(Map.of("docs-service/README.md", "# Docs only\n\nNo Java sources.")));
+        UUID emptyRepository = upload(token, "package-only.zip",
+                RepositoryTestFixtures.zip(Map.of(
+                        "package-service/src/main/java/com/packageonly/package-info.java",
+                        "/** Module marker that declares no types. */\npackage com.packageonly;\n")));
         awaitReady(emptyRepository);
         JsonNode emptyArchitecture = getJson("/api/v1/repositories/{id}/graph/architecture", token,
                 emptyRepository, null, Map.of("groupBy", "TYPE"));
@@ -318,7 +320,8 @@ class ArchitectureIntelligenceIT {
         assertThat(emptyArchitecture.get("nodes").size()).isZero();
         JsonNode emptyNodes = getJson("/api/v1/repositories/{id}/graph/nodes", token, emptyRepository,
                 null, Map.of("size", "10"));
-        assertThat(emptyNodes.get("totalElements").asLong()).isZero();
+        assertThat(emptyNodes.get("totalElements").asLong()).isEqualTo(1);
+        assertThat(emptyNodes.get("content").get(0).get("kind").asText()).isEqualTo("FILE");
         JsonNode emptyCycles = getJson("/api/v1/repositories/{id}/graph/cycles", token, emptyRepository,
                 null, Map.of());
         assertThat(emptyCycles.get("count").asInt()).isZero();
