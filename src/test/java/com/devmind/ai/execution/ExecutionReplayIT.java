@@ -85,7 +85,7 @@ class ExecutionReplayIT {
 
         assertThat(detail.get("run").get("status").asText()).isEqualTo("COMPLETED");
         assertThat(detail.get("run").get("evaluationStatus").asText()).isEqualTo("EXECUTED");
-        assertThat(detail.get("run").get("errorCode").isNull()).isTrue();
+        assertThat(errorCode(detail.get("run"))).isNull();
 
         List<String> steps = steps(detail);
         assertThat(steps).contains(
@@ -106,7 +106,7 @@ class ExecutionReplayIT {
         JsonNode contract = scenarioResult(detail, tenant.contractScenario(), "CANDIDATE");
         assertThat(contract.get("outcome").asText()).isEqualTo("FAILED");
         assertThat(contract.get("comparison").asText()).isEqualTo("NEW_FAILURE");
-        assertThat(contract.get("errorCode").isNull()).isTrue();
+        assertThat(errorCode(contract)).isNull();
 
         JsonNode certificate = getJson(token, runsUrl(tenant, planId) + "/" + runId + "/certificate");
         assertThat(certificate.get("status").asText()).isEqualTo("COMPLETED");
@@ -324,6 +324,11 @@ class ExecutionReplayIT {
                 assertThat(getJson(tenant.token(), url).get("run").get("status").asText())
                         .isIn("COMPLETED", "FAILED", "TIMED_OUT"));
         return getJson(tenant.token(), url);
+    }
+
+    private String errorCode(JsonNode node) {
+        JsonNode code = node.get("errorCode");
+        return code == null || code.isNull() ? null : code.asText();
     }
 
     private List<String> steps(JsonNode detail) {

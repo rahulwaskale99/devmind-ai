@@ -159,6 +159,7 @@ public class ExecutionService {
 
         List<String> executionErrors = steps.stream()
                 .filter(step -> step.status() == StepStatus.FAILED || step.status() == StepStatus.TIMED_OUT)
+                .filter(step -> step.phase() != ExecutionPhase.TEST || step.status() == StepStatus.TIMED_OUT)
                 .map(step -> step.side() + " " + step.phase() + " " + step.status() + ": "
                         + (step.detail() == null ? "no detail" : step.detail()))
                 .toList();
