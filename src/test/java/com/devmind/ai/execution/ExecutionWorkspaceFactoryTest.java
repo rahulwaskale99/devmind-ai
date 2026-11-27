@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -35,7 +36,18 @@ class ExecutionWorkspaceFactoryTest {
             assertThat(workspace.sourceDir().resolve("pom.xml")).hasContent("<project/>");
             assertThat(workspace.sourceDir().resolve("src/main/resources/data.csv")).exists();
             assertThat(workspace.workDir()).isEmptyDirectory();
+            assertThat(workspace.dependencyCache()).isEmptyDirectory();
+            assertThat(workspace.dependencyCache()).startsWith(workspace.root());
             assertThat(workspace.root()).exists();
+            if (Files.getFileStore(workspace.root()).supportsFileAttributeView("posix")) {
+                var ownerOnly = PosixFilePermissions.fromString("rwx------");
+                var ownerReadWrite = PosixFilePermissions.fromString("rw-------");
+                assertThat(Files.getPosixFilePermissions(workspace.root())).isEqualTo(ownerOnly);
+                assertThat(Files.getPosixFilePermissions(workspace.workDir())).isEqualTo(ownerOnly);
+                assertThat(Files.getPosixFilePermissions(workspace.dependencyCache())).isEqualTo(ownerOnly);
+                assertThat(Files.getPosixFilePermissions(workspace.sourceDir().resolve("pom.xml")))
+                        .isEqualTo(ownerReadWrite);
+            }
 
             Files.writeString(workspace.workDir().resolve("build.log"), "work output");
             assertThat(workspace.sourceDir().resolve("build.log")).doesNotExist();

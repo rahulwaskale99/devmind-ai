@@ -36,7 +36,7 @@ DevMind AI is a Spring Boot application with two related capabilities:
 **Isolated execution**
 
 - A Docker CLI sandbox with non-root users, a read-only root filesystem, dropped capabilities, `no-new-privileges`, CPU/memory/PID/time limits, restricted networking, read-only source mounts and a writable per-run workspace. The Docker socket is never exposed to executed code.
-- Baseline and candidate are snapshotted and built independently. Only predefined command templates run: `mvn -DskipTests package`, an offline `mvn test` with a resolved selector, `java -jar` and `curl`. Scenario payloads never become shell commands.
+- Baseline and candidate are snapshotted and built independently with no network access. Only predefined command templates run: offline `mvn -DskipTests package`, an offline `mvn test` with a resolved selector, `java -jar` and `curl`. Scenario payloads never become shell commands.
 - Change Replay Certificate reporting executed and unverified scenarios with reasons, behaviour differences (with configurable JSON field exclusions), test results, invariant status, execution errors, environment metadata and source hashes.
 
 ## Stack
@@ -124,11 +124,17 @@ Screenshots show the WASKEL UI with a sample repository.
 
 ## Isolated execution
 
-Execution is opt-in. Enable it on a host where the server process may drive the local Docker daemon and the `maven:3.9-eclipse-temurin-21` and `curlimages/curl:8.10.1` images are available:
+Execution is opt-in. Enable it on a host where the server process may drive the local Docker daemon, the `maven:3.9-eclipse-temurin-21` and `curlimages/curl:8.10.1` images are available, and a dedicated Maven repository has been preloaded from trusted builds:
 
 ```bash
-EXECUTION_ENABLED=true ./mvnw spring-boot:run
+mkdir -p "$HOME/.waskel/maven"
+# Populate $HOME/.waskel/maven with the dependencies and Maven plugins your repositories need.
+EXECUTION_ENABLED=true \
+EXECUTION_MAVEN_CACHE_DIRECTORY="$HOME/.waskel/maven" \
+./mvnw spring-boot:run
 ```
+
+Builds and tests run offline against a fresh per-side copy of that cache. WASKEL never downloads missing dependencies during a run; an incomplete cache fails the build with Maven's offline-resolution error. Only seed the cache from projects and artifacts you trust.
 
 Start a run from the WASKEL **Execution** tab or `POST /api/v1/repositories/{id}/replay/plans/{planId}/runs`.
 
@@ -138,7 +144,7 @@ Start a run from the WASKEL **Execution** tab or `POST /api/v1/repositories/{id}
 | `BUILD_AND_TESTS` | Adds the plan-selected Maven tests, offline |
 | `FULL` | Adds serving the candidate and replaying each API scenario |
 
-Workload containers run with `--user 1000:1000`, `--init`, `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only filesystem, a `noexec` `/tmp`, `--pids-limit 256`, `--cpus 1.0` and `--memory 768m`. Source is mounted read-only; tests run with `--network none`. Containers are labelled and removed after success, failure or timeout, with a startup sweep for leftovers.
+Workload containers run with `--user 1000:1000`, `--init`, `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only filesystem, a `noexec` `/tmp`, `--pids-limit 256`, `--cpus 1.0` and `--memory 768m`. Source, staged request bodies and the trusted Maven cache are mounted read-only; builds and tests run with `--network none`. Each side gets a fresh writable work directory and Maven cache. Containers are labelled and removed after success, failure or timeout, with a startup sweep for leftovers.
 
 Run status is `COMPLETED`, `FAILED` or `TIMED_OUT`; evaluation is `EXECUTED`, `PARTIAL` or `NOT_EVALUATED`. The certificate separates executed scenarios from unverified ones (`BUILD_FAILED`, `SERVE_FAILED`, `not executed in this run`, ...). A test that runs and fails is an outcome in `testResults` and `newFailures`, not an execution error. A scenario that was never executed is never reported as passing.
 
@@ -146,13 +152,26 @@ Run status is `COMPLETED`, `FAILED` or `TIMED_OUT`; evaluation is `EXECUTED`, `P
 
 ```bash
 ./mvnw -B test     # unit suite, no Docker required
-./mvnw -B verify   # adds Testcontainers integration tests; needs Docker
+./mvnw -B verify   # adds Testcontainers integration tests; needs Docker and a preloaded execution cache
 ```
+
+For local `verify`, prepare the fixture cache and point the integration tests at it:
+
+```bash
+mkdir -p "$HOME/.waskel" "$HOME/.waskel/maven"
+cp -R src/test/resources/fixtures/limits-service "$HOME/.waskel/limits-service"
+./mvnw -B -ntp -f "$HOME/.waskel/limits-service/pom.xml" \
+  -Dmaven.repo.local="$HOME/.waskel/maven" package
+EXECUTION_MAVEN_CACHE_DIRECTORY="$HOME/.waskel/maven" ./mvnw -B verify
+```
+
+CI prepares the same cache automatically before the integration suite.
 
 Local run on 2026-11-27:
 
-- `./mvnw -B test` — 75 tests passed.
-- `./mvnw -B -DskipITs verify` — build successful (`target/devmind-ai-0.1.0.jar`).
+- `./mvnw -B -ntp clean verify -DskipITs` — 86 tests passed; Spring Boot package built successfully.
+- Fixture `package` from a copied Maven cache with `-o` — passed.
+- `node --check src/main/resources/static/app/app.js` and `git diff --check` — passed.
 
 GitHub Actions run [46006205406](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46006205406) (`2d9f09b`) on 2026-11-27:
 
@@ -167,6 +186,7 @@ This machine has no Docker CLI, so the Testcontainers suites and the Compose sta
 - Full application simulation and production behaviour prediction are not implemented. Execution replays a plan's selected tests and API scenarios; it does not simulate arbitrary traffic, multi-request sessions or production data, and never replays production writes or events.
 - The local providers are deterministic baselines, not a general-purpose LLM.
 - Ingestion and execution dispatch are in-process; the deployment target is a single application instance.
+- Execution builds are offline and depend on an administrator-preloaded Maven cache; repositories with uncached dependencies or plugins cannot build until that cache is prepared.
 - Redis, Kafka, OCR and Git crawling are not included.
 
 ## Project layout

@@ -37,10 +37,16 @@ final class LimitsFixture {
     }
 
     static byte[] zip(Variant variant) throws IOException {
+        return zip(fixtureRoot(), variant);
+    }
+
+    static byte[] zip(Path root, Variant variant) throws IOException {
         Map<String, String> entries = new LinkedHashMap<>();
-        Path root = fixtureRoot();
+        Path buildOutput = root.resolve("target");
         try (var paths = Files.walk(root)) {
-            for (Path path : paths.filter(Files::isRegularFile).sorted(Comparator.naturalOrder()).toList()) {
+            for (Path path : paths.filter(Files::isRegularFile)
+                    .filter(path -> !path.startsWith(buildOutput))
+                    .sorted(Comparator.naturalOrder()).toList()) {
                 String relative = root.relativize(path).toString().replace('\\', '/');
                 entries.put(relative, Files.readString(path, StandardCharsets.UTF_8));
             }

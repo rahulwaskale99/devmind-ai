@@ -31,8 +31,9 @@ public record SandboxTask(
         if (image == null || image.isBlank()) {
             throw new IllegalArgumentException("Container image is required");
         }
-        if (network == null || network.isBlank()) {
-            throw new IllegalArgumentException("Container network is required");
+        if (network == null || !(network.equals("none") || network.matches(
+                "waskel-net-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))) {
+            throw new IllegalArgumentException("Container network must be none or a WASKEL internal network");
         }
         if (entrypoint == null || entrypoint.isBlank()) {
             throw new IllegalArgumentException("Container entrypoint is required");

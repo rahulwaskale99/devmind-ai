@@ -68,7 +68,7 @@ public class ExecutionService {
         List<String> exclusions = normalizeExclusions(request.jsonFieldExclusions());
         UUID runId = UUID.randomUUID();
         executionRepository.insertRun(runId, projectId, planId, userId, request.profile(),
-                properties.buildImage(), "internal", String.join(",", exclusions), Instant.now());
+                environment(request.profile(), exclusions), String.join(",", exclusions), Instant.now());
         dispatcher.dispatch(runId);
         return executionRepository.findRun(projectId, planId, runId)
                 .orElseThrow(() -> new ResourceNotFoundException("Execution run not found"));
@@ -177,16 +177,7 @@ public class ExecutionService {
                 versionRef(plan.candidate()),
                 sourceRef(plan.baseline().id()),
                 sourceRef(plan.candidate().id()),
-                new ExecutionDtos.ExecutionEnvironment(
-                        run.profile().name(),
-                        properties.buildImage(),
-                        "per-run internal bridge network (request replay); default bridge for dependency downloads",
-                        properties.containerUser(),
-                        properties.cpus(),
-                        properties.memory(),
-                        properties.pidsLimit(),
-                        true,
-                        run.jsonFieldExclusions()),
+                run.environment(),
                 results,
                 testResults,
                 executedScenarios,
@@ -219,10 +210,19 @@ public class ExecutionService {
                                      int invariantCount) {
         List<String> limitations = new ArrayList<>();
         limitations.add("Only scenarios actually executed in this run are compared; missing outcomes stay UNKNOWN.");
-        limitations.add("Builds run in disposable containers with dependency downloads over Docker's default "
-                + "bridge network; replay requests are confined to a per-run internal network.");
-        limitations.add("A read-only source mount and a temporary writable work directory are the only host "
-                + "paths visible to executed code; containers are removed after the run.");
+        if (run.environment() != null
+                && ExecutionProperties.POLICY_VERSION.equals(run.environment().policyVersion())) {
+            limitations.add("The recorded policy restricts build and test containers to no network access "
+                    + "and a preloaded Maven cache; replay requests are confined to a per-run internal network.");
+            limitations.add("Under that policy, the read-only source tree, trusted Maven cache and staged "
+                    + "request bodies, plus temporary writable work and cache directories, are the only "
+                    + "host mounts exposed to executed code; container and workspace cleanup failures fail "
+                    + "the run and appear in its error details.");
+        } else {
+            limitations.add("This run predates immutable environment snapshots. Its original network, offline "
+                    + "build, cache and host-path policy cannot be verified from the stored run metadata; "
+                    + "current execution policy has not been applied retroactively.");
+        }
         if (unverified > 0) {
             limitations.add(unverified + " scenario(s) remain unverified in this run.");
         }
@@ -255,6 +255,22 @@ public class ExecutionService {
             throw new BehaviourValidationException("SOURCE_UNAVAILABLE",
                     "Version '" + version.name() + "' has no source snapshot; attach a ZIP before executing");
         }
+    }
+
+    private ExecutionDtos.ExecutionEnvironment environment(ExecutionProfile profile, List<String> exclusions) {
+        return new ExecutionDtos.ExecutionEnvironment(
+                profile.name(),
+                properties.buildImage(),
+                ExecutionProperties.NETWORK_MODE,
+                properties.containerUser(),
+                properties.cpus(),
+                properties.memory(),
+                properties.pidsLimit(),
+                true,
+                exclusions,
+                true,
+                true,
+                ExecutionProperties.POLICY_VERSION);
     }
 
     private List<String> normalizeExclusions(List<String> exclusions) {

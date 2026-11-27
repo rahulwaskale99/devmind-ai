@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,7 +73,7 @@ public class ExecutionOrchestrator {
         log.info("Execution run {} started for plan {} with profile {}", runId, run.planId(), run.profile());
 
         SandboxNetwork network = null;
-        Path dependencyCache = null;
+        boolean containersCleaned = false;
         SideOutcome baseline = null;
         SideOutcome candidate = null;
         ExecutionPlanRepository.PlanExecution plan = null;
@@ -89,44 +90,74 @@ public class ExecutionOrchestrator {
                     .findContent(plan.candidateVersionId())
                     .orElseThrow(() -> new RunFailure("SOURCE_UNAVAILABLE",
                             "Candidate version has no stored source snapshot"));
-            dependencyCache = workspaceFactory.createDependencyCache(runId);
             network = sandbox.createInternalNetwork(SandboxNetwork.internal(runId).name());
             baseline = executeSide(run, sandbox, network, plan, ExecutionSide.BASELINE,
-                    plan.baselineVersionId(), baselineSource, dependencyCache);
+                    plan.baselineVersionId(), baselineSource);
             candidate = executeSide(run, sandbox, network, plan, ExecutionSide.CANDIDATE,
-                    plan.candidateVersionId(), candidateSource, dependencyCache);
+                    plan.candidateVersionId(), candidateSource);
             persistComparisons(run, plan, baseline, candidate);
+            try {
+                sandbox.removeRunContainers(runId.toString());
+                containersCleaned = true;
+                if (network != null) {
+                    sandbox.removeNetwork(network);
+                    network = null;
+                }
+            } catch (RuntimeException ex) {
+                throw new RunCleanupException(ex);
+            }
             RunStatus status = runStatus(baseline, candidate);
             EvaluationStatus evaluation = evaluationStatus(run.profile(), plan, baseline, candidate);
             String errorCode = runErrorCode(baseline, candidate);
             executionRepository.markFinished(runId, status, evaluation, errorCode,
                     errorCode == null ? null : errorMessage(baseline, candidate), Instant.now());
             log.info("Execution run {} finished with status {} ({})", runId, status, evaluation);
+        } catch (RunCleanupException ex) {
+            log.error("Execution run {} failed final cleanup: {}", runId, ex.getMessage());
+            executionRepository.markFinished(runId, RunStatus.FAILED,
+                    failureEvaluation(run.profile(), plan, baseline, candidate),
+                    "CLEANUP_FAILED", ex.getMessage(), Instant.now());
+        } catch (SideCleanupException ex) {
+            if (ex.outcome.side() == ExecutionSide.BASELINE) {
+                baseline = ex.outcome;
+            } else {
+                candidate = ex.outcome;
+            }
+            log.error("Execution run {} failed cleanup: {}", runId, ex.getMessage());
+            executionRepository.markFinished(runId, RunStatus.FAILED,
+                    failureEvaluation(run.profile(), plan, baseline, candidate),
+                    "CLEANUP_FAILED", ex.getMessage(), Instant.now());
         } catch (RunFailure ex) {
             log.warn("Execution run {} aborted: {} - {}", runId, ex.code, ex.getMessage());
             executionRepository.markFinished(runId, RunStatus.FAILED, EvaluationStatus.NOT_EVALUATED,
                     ex.code, ex.getMessage(), Instant.now());
         } catch (RuntimeException ex) {
             log.error("Execution run {} failed unexpectedly", runId, ex);
-            executionRepository.markFinished(runId, RunStatus.FAILED, EvaluationStatus.NOT_EVALUATED,
+            executionRepository.markFinished(runId, RunStatus.FAILED,
+                    failureEvaluation(run.profile(), plan, baseline, candidate),
                     "EXECUTION_FAILED", "Unexpected execution failure: " + ex.getMessage(), Instant.now());
         } finally {
-            try {
-                sandbox.removeRunContainers(runId.toString());
-            } catch (RuntimeException ex) {
-                log.warn("Could not remove containers for run {}: {}", runId, ex.getMessage());
+            if (!containersCleaned) {
+                try {
+                    sandbox.removeRunContainers(runId.toString());
+                } catch (RuntimeException ex) {
+                    log.warn("Could not remove containers for run {}: {}", runId, ex.getMessage());
+                }
             }
             if (network != null) {
-                sandbox.removeNetwork(network);
+                try {
+                    sandbox.removeNetwork(network);
+                } catch (RuntimeException ex) {
+                    log.warn("Could not remove network for run {}: {}", runId, ex.getMessage());
+                }
             }
-            workspaceFactory.delete(dependencyCache);
         }
     }
 
     private SideOutcome executeSide(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox,
                                     SandboxNetwork network, ExecutionPlanRepository.PlanExecution plan,
                                     ExecutionSide side, UUID versionId,
-                                    ReplaySourceJdbcRepository.StoredSource source, Path dependencyCache) {
+                                    ReplaySourceJdbcRepository.StoredSource source) {
         Map<UUID, Attempt> attempts = new LinkedHashMap<>();
         Instant sideStart = Instant.now();
         ExecutionWorkspace workspace;
@@ -137,49 +168,76 @@ public class ExecutionOrchestrator {
                     elapsed(sideStart), ex.getMessage(), null);
             return new SideOutcome(side, false, false, attempts, "WORKSPACE_FAILED", ex.getMessage());
         }
-        try (workspace) {
+        List<SandboxContainer> sideContainers = new ArrayList<>();
+        boolean built = false;
+        boolean timedOut = false;
+        String failureCode = null;
+        String failureDetail = null;
+        try {
             step(run, side, versionId, ExecutionPhase.PREPARE, StepStatus.PASSED, null,
                     elapsed(sideStart), "Snapshot " + shortSha(source.sha256())
                             + " extracted into an isolated workspace", null);
 
             Instant buildStart = Instant.now();
             SandboxResult build = sandbox.run(task(run, side, "build", properties.buildImage(),
-                    "bridge", buildMounts(workspace, dependencyCache), ExecutionScripts.build(firstSelector(plan)),
+                    "none", buildMounts(workspace), ExecutionScripts.build(firstSelector(plan)),
                     properties.buildTimeout()));
             StepStatus buildStatus = stepStatus(build);
             step(run, side, versionId, ExecutionPhase.BUILD, buildStatus, build.exitCode(),
-                    elapsed(buildStart), "mvn -B -DskipTests package", build.output());
+                    elapsed(buildStart), "mvn -o -DskipTests package", build.output());
             if (buildStatus != StepStatus.PASSED) {
-                step(run, side, versionId, ExecutionPhase.CLEANUP, StepStatus.PASSED, null, 0L,
-                        "No application container started; workspace deleted", null);
-                return new SideOutcome(side, false, buildStatus == StepStatus.TIMED_OUT, attempts,
-                        buildStatus == StepStatus.TIMED_OUT ? "BUILD_TIMED_OUT" : "BUILD_FAILED",
-                        "Build " + (buildStatus == StepStatus.TIMED_OUT ? "timed out" : "failed")
-                                + " with exit code " + build.exitCode());
-            }
-
-            boolean timedOut = false;
-            if (run.profile().runsTests()) {
-                timedOut |= runTests(run, sandbox, side, versionId, plan, workspace, dependencyCache, attempts);
-            }
-
-            SandboxContainer app = null;
-            try {
+                timedOut = buildStatus == StepStatus.TIMED_OUT;
+                failureCode = timedOut ? "BUILD_TIMED_OUT" : "BUILD_FAILED";
+                failureDetail = "Build " + (timedOut ? "timed out" : "failed")
+                        + " with exit code " + build.exitCode();
+            } else {
+                built = true;
+                if (run.profile().runsTests()) {
+                    timedOut |= runTests(run, sandbox, side, versionId, plan, workspace, attempts);
+                }
                 if (run.profile().replaysRequests()) {
-                    app = serveAndReplay(run, sandbox, network, plan, side, versionId, workspace, attempts);
+                    serveAndReplay(run, sandbox, network, plan, side, versionId, workspace, attempts,
+                            sideContainers);
                 }
-            } finally {
-                Instant cleanupStart = Instant.now();
-                if (app != null) {
-                    sandbox.remove(app);
-                }
-                step(run, side, versionId, ExecutionPhase.CLEANUP, StepStatus.PASSED, null,
-                        elapsed(cleanupStart), "Application container removed and workspace deleted", null);
             }
-            return new SideOutcome(side, true, timedOut, attempts, null, null);
         } finally {
-            // workspace is closed by try-with-resources
+            Instant cleanupStart = Instant.now();
+            String cleanupFailure = null;
+            for (SandboxContainer container : sideContainers) {
+                try {
+                    sandbox.remove(container);
+                } catch (RuntimeException ex) {
+                    cleanupFailure = appendCleanupFailure(cleanupFailure,
+                            "Application container removal failed: " + tail(ex.getMessage()));
+                }
+            }
+            try {
+                workspace.close();
+            } catch (RuntimeException ex) {
+                cleanupFailure = appendCleanupFailure(cleanupFailure,
+                        "Workspace cleanup failed: " + tail(ex.getMessage()));
+            }
+            try {
+                sandbox.removeRunContainers(run.id().toString());
+            } catch (RuntimeException ex) {
+                cleanupFailure = appendCleanupFailure(cleanupFailure,
+                        "Run container cleanup failed: " + tail(ex.getMessage()));
+            }
+            if (cleanupFailure == null) {
+                step(run, side, versionId, ExecutionPhase.CLEANUP, StepStatus.PASSED, null,
+                        elapsed(cleanupStart), "No run containers remain; workspace deleted", null);
+            } else {
+                step(run, side, versionId, ExecutionPhase.CLEANUP, StepStatus.FAILED, null,
+                        elapsed(cleanupStart), cleanupFailure, null);
+                throw new SideCleanupException(new SideOutcome(side, built, timedOut, attempts,
+                        failureCode, failureDetail), cleanupFailure);
+            }
         }
+        return new SideOutcome(side, built, timedOut, attempts, failureCode, failureDetail);
+    }
+
+    private String appendCleanupFailure(String existing, String failure) {
+        return existing == null ? failure : existing + "; " + failure;
     }
 
     private String firstSelector(ExecutionPlanRepository.PlanExecution plan) {
@@ -192,13 +250,13 @@ public class ExecutionOrchestrator {
                 .orElse(null);
     }
 
-    private boolean runTests(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox, ExecutionSide side,                             UUID versionId, ExecutionPlanRepository.PlanExecution plan,
-                             ExecutionWorkspace workspace, Path dependencyCache,
-                             Map<UUID, Attempt> attempts) {
+    private boolean runTests(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox, ExecutionSide side,
+                             UUID versionId, ExecutionPlanRepository.PlanExecution plan,
+                             ExecutionWorkspace workspace, Map<UUID, Attempt> attempts) {
         boolean timedOut = false;
         List<SandboxMount> mounts = List.of(
                 new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, false),
-                new SandboxMount(dependencyCache, ExecutionScripts.MAVEN_REPO_DIR, false));
+                new SandboxMount(workspace.dependencyCache(), ExecutionScripts.MAVEN_REPO_DIR, false));
         for (ExecutionPlanRepository.PlannedScenario scenario : plan.scenarios()) {
             for (ExecutionPlanRepository.TestSelector selector : scenario.tests()) {
                 Optional<String> surefire = TestSelectors.toSurefire(selector.qualifiedName());
@@ -231,15 +289,15 @@ public class ExecutionOrchestrator {
         return timedOut;
     }
 
-    private SandboxContainer serveAndReplay(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox,
-                                            SandboxNetwork network, ExecutionPlanRepository.PlanExecution plan,
-                                            ExecutionSide side, UUID versionId, ExecutionWorkspace workspace,
-                                            Map<UUID, Attempt> attempts) {
+    private void serveAndReplay(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox,
+                                SandboxNetwork network, ExecutionPlanRepository.PlanExecution plan,
+                                ExecutionSide side, UUID versionId, ExecutionWorkspace workspace,
+                                Map<UUID, Attempt> attempts, List<SandboxContainer> startedContainers) {
         List<ExecutionPlanRepository.PlannedScenario> httpScenarios = plan.scenarios().stream()
                 .filter(ExecutionPlanRepository.PlannedScenario::httpExecutable)
                 .toList();
         if (httpScenarios.isEmpty()) {
-            return null;
+            return;
         }
         String appName = containerName(run, side, "app");
         SandboxContainer app;
@@ -248,6 +306,7 @@ public class ExecutionOrchestrator {
             app = sandbox.start(task(run, side, "app", properties.buildImage(), network.name(),
                     List.of(new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, true)),
                     ExecutionScripts.serve(), properties.startupTimeout()));
+            startedContainers.add(app);
             if (!awaitRunning(sandbox, app)) {
                 throw new SandboxException("Application container exited during startup:\n"
                         + sandbox.logs(app, 40));
@@ -261,7 +320,7 @@ public class ExecutionOrchestrator {
                 attempts.merge(scenario.id(), Attempt.skipped(
                         "SERVE_FAILED", "Application container failed to start"), Attempt::merge);
             }
-            return null;
+            return;
         }
 
         for (ExecutionPlanRepository.PlannedScenario scenario : httpScenarios) {
@@ -296,7 +355,6 @@ public class ExecutionOrchestrator {
                     scenario, method.get(), path.get(), requestDir, appName);
             attempts.merge(scenario.id(), attempt, Attempt::merge);
         }
-        return app;
     }
 
     private Attempt replayRequest(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox,
@@ -407,6 +465,18 @@ public class ExecutionOrchestrator {
                 .anyMatch(attempt -> attempt.errorCode() != null && attempt.errorCode().endsWith("_TIMED_OUT"));
     }
 
+    private EvaluationStatus failureEvaluation(ExecutionProfile profile,
+                                                 ExecutionPlanRepository.PlanExecution plan,
+                                                 SideOutcome baseline, SideOutcome candidate) {
+        if (plan == null || baseline == null || !baseline.built()) {
+            return EvaluationStatus.NOT_EVALUATED;
+        }
+        if (candidate == null || !candidate.built()) {
+            return EvaluationStatus.PARTIAL;
+        }
+        return evaluationStatus(profile, plan, baseline, candidate);
+    }
+
     private EvaluationStatus evaluationStatus(ExecutionProfile profile,
                                               ExecutionPlanRepository.PlanExecution plan,
                                               SideOutcome baseline, SideOutcome candidate) {
@@ -450,11 +520,13 @@ public class ExecutionOrchestrator {
         return expected;
     }
 
-    private List<SandboxMount> buildMounts(ExecutionWorkspace workspace, Path dependencyCache) {
+    private List<SandboxMount> buildMounts(ExecutionWorkspace workspace) {
+        Path trustedCache = Path.of(properties.mavenCacheDirectory()).toAbsolutePath().normalize();
         return List.of(
                 new SandboxMount(workspace.sourceDir(), ExecutionScripts.SOURCE_DIR, true),
                 new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, false),
-                new SandboxMount(dependencyCache, ExecutionScripts.MAVEN_REPO_DIR, false));
+                new SandboxMount(workspace.dependencyCache(), ExecutionScripts.MAVEN_REPO_DIR, false),
+                new SandboxMount(trustedCache, ExecutionScripts.MAVEN_CACHE_DIR, true));
     }
 
     /** Gives the JVM a grace period so an immediately-crashing process is detected. */
@@ -532,6 +604,21 @@ public class ExecutionOrchestrator {
 
     private record SideOutcome(ExecutionSide side, boolean built, boolean timedOut,
                                Map<UUID, Attempt> attempts, String failureCode, String failureDetail) {
+    }
+
+    private static final class RunCleanupException extends RuntimeException {
+        private RunCleanupException(Throwable cause) {
+            super(cause.getMessage(), cause);
+        }
+    }
+
+    private static final class SideCleanupException extends RuntimeException {
+        private final SideOutcome outcome;
+
+        private SideCleanupException(SideOutcome outcome, String message) {
+            super(message);
+            this.outcome = outcome;
+        }
     }
 
     private static final class Attempt {

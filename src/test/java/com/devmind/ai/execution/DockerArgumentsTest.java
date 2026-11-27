@@ -13,7 +13,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DockerArgumentsTest {
     private final ExecutionProperties properties = new ExecutionProperties(
-            true, "docker", "maven:3.9-eclipse-temurin-21", "curlimages/curl:8.10.1",
+            true, "docker", "maven:3.9-eclipse-temurin-21",
+            Path.of(System.getProperty("java.io.tmpdir")).toString(), "curlimages/curl:8.10.1",
             "1000:1000", "1.0", "768m", 256, 128,
             Duration.ofMinutes(10), Duration.ofMinutes(2), Duration.ofSeconds(90),
             Duration.ofMinutes(5), 50000);
@@ -65,10 +66,12 @@ class DockerArgumentsTest {
 
     @Test
     void detachedModeUsesDetachInsteadOfForegroundOnly() {
-        List<String> args = DockerArguments.run(properties, task(true, "waskel-net-1"), true);
+        List<String> args = DockerArguments.run(properties, task(true,
+                "waskel-net-00000000-0000-0000-0000-000000000001"), true);
 
         assertThat(args).contains("--detach");
-        assertThat(args).containsSubsequence("--network", "waskel-net-1");
+        assertThat(args).containsSubsequence("--network",
+                "waskel-net-00000000-0000-0000-0000-000000000001");
     }
 
     @Test
@@ -77,6 +80,16 @@ class DockerArgumentsTest {
                 List.of(), Map.of(), "sh", List.of(), Duration.ofSeconds(5)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("waskel");
+    }
+
+    @Test
+    void unrestrictedDockerNetworksAreRejected() {
+        assertThatThrownBy(() -> task(true, "bridge"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("internal network");
+        assertThatThrownBy(() -> task(true, "host"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("internal network");
     }
 
     @Test

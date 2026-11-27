@@ -81,6 +81,7 @@ devmind:
     enabled: ${EXECUTION_ENABLED:false}
     docker-command: ${EXECUTION_DOCKER_COMMAND:docker}
     build-image: ${EXECUTION_BUILD_IMAGE:maven:3.9-eclipse-temurin-21}
+    maven-cache-directory: ${EXECUTION_MAVEN_CACHE_DIRECTORY:}
     request-image: ${EXECUTION_REQUEST_IMAGE:curlimages/curl:8.10.1}
     container-user: ${EXECUTION_CONTAINER_USER:1000:1000}
     cpus: ${EXECUTION_CPUS:1.0}

@@ -11,25 +11,28 @@ public final class ExecutionScripts {
     public static final String WORK_DIR = "/waskel/work";
     public static final String REQUEST_DIR = "/waskel/request";
     public static final String MAVEN_REPO_DIR = "/waskel/.m2";
+    public static final String MAVEN_CACHE_DIR = "/waskel/maven-cache";
     public static final String JANSI_DIR = WORK_DIR + "/.jansi";
     public static final String APP_PORT = "8080";
 
-    private static final String MAVEN = "mvn -B -ntp -Dmaven.repo.local=" + MAVEN_REPO_DIR
-            + "/repository -Duser.home=" + WORK_DIR + " -f " + WORK_DIR + "/pom.xml";
+    private static final String MAVEN = "mvn -B -ntp -o -Dmaven.repo.local=" + MAVEN_REPO_DIR
+            + " -Duser.home=" + WORK_DIR + " -f " + WORK_DIR + "/pom.xml";
 
     private ExecutionScripts() {
     }
 
-    // Resolves the Surefire provider while the build still has network access,
-    // so the later offline test step needs nothing beyond the warmed cache.
-    // Surefire only resolves the provider when a selector matches a real test,
-    // so the warm-up runs one plan-selected test and ignores its result.
+    // A fresh per-side cache prevents baseline build code from affecting the candidate.
+    // Surefire resolves its provider only for a real selector, so warm it offline and ignore its result.
     public static String build(String warmupSelector) {
         StringBuilder script = new StringBuilder("set -eu\n")
+                .append("test -d ").append(MAVEN_CACHE_DIR).append("\n")
+                .append("cp -R ").append(MAVEN_CACHE_DIR).append("/. ").append(MAVEN_REPO_DIR).append("/\n")
                 .append("mkdir -p ").append(JANSI_DIR).append("\n")
                 // The work directory is owned by the host user, so archive-mode
                 // cp -a cannot preserve its times; a plain recursive copy can.
                 .append("cp -R ").append(SOURCE_DIR).append("/. ").append(WORK_DIR).append("/\n")
+                // Uploaded snapshots may contain build output that Maven would otherwise reuse.
+                .append("find ").append(WORK_DIR).append(" -type d -name target -prune -exec rm -rf {} +\n")
                 .append(MAVEN).append(" -DskipTests package\n");
         if (warmupSelector != null) {
             script.append("( ").append(MAVEN).append(" test -Dtest='").append(warmupSelector)
@@ -39,7 +42,7 @@ public final class ExecutionScripts {
     }
 
     public static String test(String selector) {
-        return "set -eu\nmkdir -p " + JANSI_DIR + "\nexec " + MAVEN + " -o test -Dtest='" + selector
+        return "set -eu\nmkdir -p " + JANSI_DIR + "\nexec " + MAVEN + " test -Dtest='" + selector
                 + "' -Dsurefire.failIfNoSpecifiedTests=true";
     }
 

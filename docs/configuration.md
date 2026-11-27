@@ -105,8 +105,9 @@ Execution is disabled by default. Enabling it makes the server shell out to the 
 | `EXECUTION_ENABLED` | `false` | Registers the Docker sandbox and sweeper; when false, run starts fail with `EXECUTION_DISABLED`. |
 | `EXECUTION_DOCKER_COMMAND` | `docker` | Docker CLI executable; must not be blank. |
 | `EXECUTION_BUILD_IMAGE` | `maven:3.9-eclipse-temurin-21` | Image for prepare, build and test stages. |
+| `EXECUTION_MAVEN_CACHE_DIRECTORY` | none | Required when execution is enabled. Absolute path to a readable, dedicated Maven repository preloaded from trusted builds. |
 | `EXECUTION_REQUEST_IMAGE` | `curlimages/curl:8.10.1` | Image for API replay requests. |
-| `EXECUTION_CONTAINER_USER` | `1000:1000` | Container `uid:gid`; must match the workspace ownership used for writable mounts. |
+| `EXECUTION_CONTAINER_USER` | `1000:1000` | Container `uid:gid`; must match the host account that owns the execution workspace. |
 | `EXECUTION_CPUS` | `1.0` | CPU limit per container. |
 | `EXECUTION_MEMORY` | `768m` | Memory limit per container; swap is capped to the same value. |
 | `EXECUTION_PIDS_LIMIT` | `256` | Process/thread limit per container. |
@@ -117,7 +118,9 @@ Execution is disabled by default. Enabling it makes the server shell out to the 
 | `EXECUTION_STARTUP_TIMEOUT` | `PT5M` | Candidate JVM startup timeout. |
 | `EXECUTION_MAX_LOG_CHARS` | `200000` | Captured output per container (minimum 1000). |
 
-The images must be pullable, or pre-pulled, on the host that runs the server. Compose does not enable execution because the application container has neither the Docker CLI nor socket access.
+The images must be pullable, or pre-pulled, on the host that runs the server. Build and test containers use `--network none` and Maven runs with `-o`; the configured cache must already contain every dependency and plugin those builds need. WASKEL mounts it read-only, copies it into a fresh per-side cache and never falls back to dependency downloads. Compose does not enable execution because the application container has neither the Docker CLI nor socket access.
+
+On Linux, set `EXECUTION_CONTAINER_USER` to `$(id -u):$(id -g)` for the account that starts the application and owns the workspace parent directory. Workspace directories are owner-only. A different container UID/GID can create files that the application cannot remove; WASKEL treats that as a cleanup failure rather than reporting successful cleanup.
 
 ## Fixed application settings
 

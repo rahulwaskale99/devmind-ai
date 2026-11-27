@@ -26,6 +26,7 @@ public final class ExecutionDtos {
             RunStatus status,
             EvaluationStatus evaluationStatus,
             ExecutionProfile profile,
+            ExecutionEnvironment environment,
             String errorCode,
             String errorMessage,
             List<String> jsonFieldExclusions,
@@ -101,9 +102,12 @@ public final class ExecutionDtos {
             String containerUser,
             String cpus,
             String memory,
-            int pidsLimit,
-            boolean rootFilesystemReadOnly,
-            List<String> jsonFieldExclusions
+            Integer pidsLimit,
+            Boolean rootFilesystemReadOnly,
+            List<String> jsonFieldExclusions,
+            Boolean buildsOffline,
+            Boolean dependencyCacheIsolated,
+            String policyVersion
     ) {
     }
 

@@ -14,6 +14,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -52,10 +53,11 @@ class ExecutionOrchestratorTest {
     private ExecutionOrchestrator orchestrator;
 
     @BeforeEach
-    void setUp(@TempDir Path base) {
+    void setUp(@TempDir Path base) throws IOException {
         sandbox = new FakeSandbox();
+        Path trustedCache = Files.createDirectory(base.resolve("trusted-m2"));
         ExecutionProperties properties = new ExecutionProperties(true, "docker",
-                "maven:3.9-eclipse-temurin-21", "curlimages/curl:8.10.1", "1000:1000",
+                "maven:3.9-eclipse-temurin-21", trustedCache.toString(), "curlimages/curl:8.10.1", "1000:1000",
                 "1.0", "768m", 256, 128, Duration.ofMinutes(10), Duration.ofMinutes(2),
                 Duration.ofSeconds(90), Duration.ofMinutes(5), 20000);
         ExecutionWorkspaceFactory factory = new ExecutionWorkspaceFactory(
@@ -91,7 +93,33 @@ class ExecutionOrchestratorTest {
                 "b/build", "b/app", "b/curl", "c/build", "c/app", "c/curl");
         assertThat(sandbox.removedContainers).hasSize(2);
         assertThat(sandbox.removedNetworks).hasSize(1);
-        assertThat(sandbox.cleanedRunIds).containsExactly(runId.toString());
+        assertThat(sandbox.cleanedRunIds).containsExactly(runId.toString(), runId.toString(), runId.toString());
+    }
+
+    @Test
+    void buildsAndTestsHaveNoNetworkAndUseIsolatedCaches() {
+        when(plans.load(planId)).thenReturn(plan(List.of(
+                new ExecutionPlanRepository.TestSelector(UUID.randomUUID(), "works",
+                        "com.example.AppTest#works"))));
+
+        orchestrator.executeRun(runId);
+
+        List<SandboxTask> builds = sandbox.tasks.stream()
+                .filter(task -> task.name().endsWith("-build"))
+                .toList();
+        assertThat(builds).hasSize(2);
+        assertThat(builds).extracting(SandboxTask::network).containsOnly("none");
+        assertThat(builds).allSatisfy(task -> assertThat(task.mounts())
+                .filteredOn(mount -> mount.containerPath().equals(ExecutionScripts.MAVEN_CACHE_DIR))
+                .singleElement()
+                .satisfies(mount -> assertThat(mount.readOnly()).isTrue()));
+        assertThat(builds).extracting(task -> task.mounts().stream()
+                .filter(mount -> mount.containerPath().equals(ExecutionScripts.MAVEN_REPO_DIR))
+                .findFirst().orElseThrow().hostPath())
+                .doesNotHaveDuplicates();
+        assertThat(sandbox.tasks.stream().filter(task -> task.name().endsWith("-test")))
+                .extracting(SandboxTask::network)
+                .containsExactly("none", "none");
     }
 
     @Test
@@ -155,6 +183,67 @@ class ExecutionOrchestratorTest {
     }
 
     @Test
+    void containerCleanupFailureIsRecordedAndFailsTheRun() {
+        sandbox.failContainerRemoval = true;
+
+        orchestrator.executeRun(runId);
+
+        verify(executions).insertStep(eq(runId), eq(ExecutionSide.BASELINE), eq(baselineVersion),
+                eq(ExecutionPhase.CLEANUP), eq(StepStatus.FAILED), eq(null), any(),
+                eq("Application container removal failed: remove failed"), eq(null), any());
+        verify(executions).markFinished(eq(runId), eq(RunStatus.FAILED), eq(EvaluationStatus.PARTIAL),
+                eq("CLEANUP_FAILED"), any(), any());
+        assertThat(sandbox.cleanedRunIds).containsExactly(runId.toString(), runId.toString());
+        assertThat(sandbox.removedNetworks).hasSize(1);
+    }
+
+    @Test
+    void untrackedStartTimeoutCannotProduceSuccessfulSideCleanup() {
+        sandbox.failCandidateStart = true;
+        sandbox.failCandidateSideSweep = true;
+
+        orchestrator.executeRun(runId);
+
+        verify(executions).insertStep(eq(runId), eq(ExecutionSide.CANDIDATE), eq(candidateVersion),
+                eq(ExecutionPhase.SERVE), eq(StepStatus.FAILED), eq(null), any(),
+                eq("Application container failed to start: timed out starting sandbox container"),
+                eq(null), any());
+        verify(executions).insertStep(eq(runId), eq(ExecutionSide.CANDIDATE), eq(candidateVersion),
+                eq(ExecutionPhase.CLEANUP), eq(StepStatus.FAILED), eq(null), any(),
+                eq("Run container cleanup failed: sweep failed"), eq(null), any());
+        verify(executions, never()).insertStep(eq(runId), eq(ExecutionSide.CANDIDATE), eq(candidateVersion),
+                eq(ExecutionPhase.CLEANUP), eq(StepStatus.PASSED), eq(null), any(), any(), eq(null), any());
+        verify(executions).markFinished(eq(runId), eq(RunStatus.FAILED), eq(EvaluationStatus.PARTIAL),
+                eq("CLEANUP_FAILED"), any(), any());
+        assertThat(sandbox.removedContainers).hasSize(1);
+        assertThat(sandbox.cleanedRunIds).hasSize(3);
+        assertThat(sandbox.removedNetworks).hasSize(1);
+    }
+
+    @Test
+    void readinessFailureStillRemovesTheStartedContainer() {
+        sandbox.failReadiness = true;
+
+        orchestrator.executeRun(runId);
+
+        assertThat(sandbox.removedContainers).hasSize(2);
+        verify(executions).markFinished(eq(runId), eq(RunStatus.COMPLETED), eq(EvaluationStatus.PARTIAL),
+                eq(null), eq(null), any());
+    }
+
+    @Test
+    void runCleanupFailureFailsTheRunAndRetriesTheSweep() {
+        sandbox.failRunCleanup = true;
+
+        orchestrator.executeRun(runId);
+
+        verify(executions).markFinished(eq(runId), eq(RunStatus.FAILED), eq(EvaluationStatus.EXECUTED),
+                eq("CLEANUP_FAILED"), any(), any());
+        assertThat(sandbox.cleanedRunIds).hasSize(4);
+        assertThat(sandbox.removedNetworks).hasSize(1);
+    }
+
+    @Test
     void requestTimeoutMarksRunTimedOut() {
         sandbox.timeoutRequests = true;
 
@@ -166,13 +255,17 @@ class ExecutionOrchestratorTest {
 
     private ExecutionDtos.RunSummary run(ExecutionProfile profile, List<String> exclusions) {
         return new ExecutionDtos.RunSummary(runId, planId, RunStatus.QUEUED, EvaluationStatus.NOT_EVALUATED,
-                profile, null, null, exclusions, null, null, Instant.now());
+                profile, null, null, null, exclusions, null, null, Instant.now());
     }
 
     private ExecutionPlanRepository.PlanExecution plan() {
+        return plan(List.of());
+    }
+
+    private ExecutionPlanRepository.PlanExecution plan(List<ExecutionPlanRepository.TestSelector> tests) {
         ExecutionPlanRepository.PlannedScenario scenario = new ExecutionPlanRepository.PlannedScenario(
                 scenarioId, "Checkout total", ScenarioType.API_REQUEST, "GET", "/inventory", null,
-                List.of(),
+                tests,
                 List.of(new ExecutionPlanRepository.InvariantRef(scenarioId, UUID.randomUUID(),
                         "Total is never negative", "Total must be >= 0")));
         return new ExecutionPlanRepository.PlanExecution(planId, UUID.randomUUID(), baselineVersion,
@@ -200,6 +293,7 @@ class ExecutionOrchestratorTest {
 
     private final class FakeSandbox implements ExecutionSandbox {
         private final List<String> phases = new ArrayList<>();
+        private final List<SandboxTask> tasks = new ArrayList<>();
         private final List<SandboxContainer> removedContainers = new ArrayList<>();
         private final List<SandboxNetwork> removedNetworks = new ArrayList<>();
         private final List<String> cleanedRunIds = new ArrayList<>();
@@ -207,6 +301,12 @@ class ExecutionOrchestratorTest {
         private boolean failBaselineBuild;
         private boolean failCandidateBuild;
         private boolean failServe;
+        private boolean failReadiness;
+        private boolean failContainerRemoval;
+        private boolean failRunCleanup;
+        private boolean failCandidateStart;
+        private boolean failCandidateSideSweep;
+        private int sideSweeps;
         private boolean timeoutRequests;
         private String candidateBody = "{\"total\":42}";
 
@@ -217,6 +317,7 @@ class ExecutionOrchestratorTest {
 
         @Override
         public SandboxResult run(SandboxTask task) {
+            tasks.add(task);
             String script = task.command().get(1);
             boolean baseline = task.name().contains("-b-");
             if (script.contains("-DskipTests package")) {
@@ -244,17 +345,21 @@ class ExecutionOrchestratorTest {
 
         @Override
         public SandboxContainer start(SandboxTask task) {
+            tasks.add(task);
             boolean baseline = task.name().contains("-b-");
             phases.add(side(baseline) + "/app");
             if (failServe) {
                 throw new SandboxException("container exited immediately");
+            }
+            if (!baseline && failCandidateStart) {
+                throw new SandboxException("timed out starting sandbox container");
             }
             return new SandboxContainer(UUID.randomUUID().toString(), task.name());
         }
 
         @Override
         public boolean isRunning(SandboxContainer container) {
-            return !failServe;
+            return !failServe && !failReadiness;
         }
 
         @Override
@@ -264,6 +369,9 @@ class ExecutionOrchestratorTest {
 
         @Override
         public void remove(SandboxContainer container) {
+            if (failContainerRemoval) {
+                throw new SandboxException("remove failed");
+            }
             removedContainers.add(container);
         }
 
@@ -280,6 +388,13 @@ class ExecutionOrchestratorTest {
         @Override
         public void removeRunContainers(String runId) {
             cleanedRunIds.add(runId);
+            sideSweeps++;
+            if (failCandidateSideSweep && sideSweeps == 2) {
+                throw new SandboxException("sweep failed");
+            }
+            if (failRunCleanup && sideSweeps > 2) {
+                throw new SandboxException("run cleanup failed");
+            }
         }
 
         private String side(boolean baseline) {

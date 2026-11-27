@@ -52,39 +52,31 @@ public class ExecutionWorkspaceFactory {
         }
         Path source = root.resolve("source");
         Path work = root.resolve("work");
+        Path dependencyCache = root.resolve("m2");
         try {
             Files.createDirectories(source);
             Files.createDirectories(work);
+            Files.createDirectories(dependencyCache);
             extract(archive, source);
             if (!Files.isRegularFile(source.resolve("pom.xml"))) {
                 throw new InvalidRepositoryException("Execution source requires a pom.xml at the archive root");
             }
             makeWritable(work);
+            makeWritable(dependencyCache);
             makeReadableTree(root, source);
             log.debug("Prepared workspace {} for version {}", root, versionId);
-            return new ExecutionWorkspace(root, source, work);
+            return new ExecutionWorkspace(root, source, work, dependencyCache);
         } catch (IOException | RuntimeException ex) {
-            delete(root);
+            try {
+                delete(root);
+            } catch (RuntimeException cleanupFailure) {
+                throw new SandboxException("Could not prepare execution workspace and cleanup failed: "
+                        + cleanupFailure.getMessage(), ex);
+            }
             if (ex instanceof RuntimeException runtime) {
                 throw runtime;
             }
             throw new SandboxException("Could not prepare execution workspace", ex);
-        }
-    }
-
-    /**
-     * Shared Maven repository for both sides of one run. Jars only; no source
-     * or project state is reused between baseline and candidate builds.
-     */
-    public Path createDependencyCache(UUID runId) {
-        try {
-            Path cache = baseDirectory == null
-                    ? Files.createTempDirectory("waskel-m2-" + runId + "-")
-                    : Files.createTempDirectory(baseDirectory, "waskel-m2-" + runId + "-");
-            makeWritable(cache);
-            return cache;
-        } catch (IOException ex) {
-            throw new SandboxException("Could not create dependency cache", ex);
         }
     }
 
@@ -97,11 +89,14 @@ public class ExecutionWorkspaceFactory {
                 try {
                     Files.deleteIfExists(path);
                 } catch (IOException ex) {
-                    log.debug("Could not delete {}: {}", path, ex.getMessage());
+                    throw new SandboxException("Could not delete workspace path " + path, ex);
                 }
             });
         } catch (IOException ex) {
-            log.debug("Could not clean {}: {}", directory, ex.getMessage());
+            throw new SandboxException("Could not clean workspace " + directory, ex);
+        }
+        if (Files.exists(directory)) {
+            throw new SandboxException("Workspace still exists after cleanup: " + directory);
         }
     }
 
@@ -182,19 +177,21 @@ public class ExecutionWorkspaceFactory {
 
     private void makeWritable(Path directory) {
         try {
-            Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwxrwxrwx"));
-        } catch (UnsupportedOperationException | IOException ex) {
+            Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
+        } catch (UnsupportedOperationException ex) {
             log.debug("Workspace permissions left to the host filesystem defaults: {}", ex.getMessage());
+        } catch (IOException ex) {
+            throw new SandboxException("Could not secure workspace permissions", ex);
         }
     }
 
     private void makeReadableTree(Path root, Path source) throws IOException {
         try {
-            Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"));
             try (var walk = Files.walk(source)) {
                 for (Path path : walk.toList()) {
                     Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(
-                            Files.isDirectory(path) ? "rwxr-xr-x" : "rw-r--r--"));
+                            Files.isDirectory(path) ? "rwx------" : "rw-------"));
                 }
             }
         } catch (UnsupportedOperationException ex) {

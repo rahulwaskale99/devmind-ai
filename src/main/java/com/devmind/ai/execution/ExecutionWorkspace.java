@@ -1,8 +1,5 @@
 package com.devmind.ai.execution;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,8 +10,8 @@ import java.util.Comparator;
  * read-only into containers; builds happen in a separate writable work copy so
  * the stored snapshot is never modified.
  */
-public record ExecutionWorkspace(Path root, Path sourceDir, Path workDir) implements AutoCloseable {
-    private static final Logger log = LoggerFactory.getLogger(ExecutionWorkspace.class);
+public record ExecutionWorkspace(Path root, Path sourceDir, Path workDir, Path dependencyCache)
+        implements AutoCloseable {
 
     @Override
     public void close() {
@@ -23,11 +20,14 @@ public record ExecutionWorkspace(Path root, Path sourceDir, Path workDir) implem
                 try {
                     Files.deleteIfExists(path);
                 } catch (IOException ex) {
-                    log.debug("Could not delete workspace path {}: {}", path, ex.getMessage());
+                    throw new SandboxException("Could not delete workspace path " + path, ex);
                 }
             });
         } catch (IOException ex) {
-            log.debug("Could not clean workspace {}: {}", root, ex.getMessage());
+            throw new SandboxException("Could not clean workspace " + root, ex);
+        }
+        if (Files.exists(root)) {
+            throw new SandboxException("Workspace still exists after cleanup: " + root);
         }
     }
 }

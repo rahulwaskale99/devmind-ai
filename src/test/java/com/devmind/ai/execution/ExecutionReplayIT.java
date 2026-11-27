@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -65,6 +66,7 @@ class ExecutionReplayIT {
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper objectMapper;
     @Autowired RepositoryProjectRepository projectRepository;
+    @Autowired JdbcTemplate jdbcTemplate;
 
     @BeforeAll
     static void requireDockerCli() {
@@ -122,14 +124,33 @@ class ExecutionReplayIT {
         assertThat(textValues(certificate.get("unverifiedScenarios"))).isEmpty();
         assertThat(certificate.get("environment").get("image").asText())
                 .isEqualTo("maven:3.9-eclipse-temurin-21");
-        assertThat(certificate.get("environment").get("containerUser").asText()).isEqualTo("1000:1000");
+        assertThat(certificate.get("environment").get("networkMode").asText())
+                .isEqualTo("build/test: none; replay: per-run internal bridge");
+        assertThat(certificate.get("environment").get("containerUser").asText())
+                .isEqualTo(System.getenv().getOrDefault("EXECUTION_CONTAINER_USER", "1000:1000"));
         assertThat(certificate.get("environment").get("rootFilesystemReadOnly").asBoolean()).isTrue();
+        assertThat(certificate.get("environment").get("buildsOffline").asBoolean()).isTrue();
+        assertThat(certificate.get("environment").get("dependencyCacheIsolated").asBoolean()).isTrue();
+        assertThat(certificate.get("environment").get("policyVersion").asText())
+                .isEqualTo("offline-none-v1");
         assertThat(certificate.get("baselineSource").get("sha256").asText())
                 .isEqualTo(LimitsFixture.sha256(tenant.baselineZip()));
         assertThat(certificate.get("candidateSource").get("sha256").asText())
                 .isEqualTo(LimitsFixture.sha256(candidateZip));
         assertThat(textValues(certificate.get("limitations"))).isNotEmpty();
         assertThat(textValues(certificate.get("executionErrors"))).isEmpty();
+
+        jdbcTemplate.update("""
+                UPDATE execution_runs
+                SET environment_snapshot = NULL, network_mode = 'internal', image = 'legacy-image'
+                WHERE id = ?
+                """, runId);
+        JsonNode legacyCertificate = getJson(token, runsUrl(tenant, planId) + "/" + runId + "/certificate");
+        assertThat(legacyCertificate.get("environment").get("networkMode").asText()).isEqualTo("internal");
+        assertThat(legacyCertificate.get("environment").get("image").asText()).isEqualTo("legacy-image");
+        assertThat(legacyCertificate.get("environment").get("buildsOffline").isNull()).isTrue();
+        assertThat(textValues(legacyCertificate.get("limitations")))
+                .anyMatch(limitation -> limitation.contains("predates immutable environment snapshots"));
 
         JsonNode planDetail = getJson(token, plansUrl(tenant) + "/" + planId);
         assertThat(planDetail.get("plan").get("status").asText()).isEqualTo("RECORDED");

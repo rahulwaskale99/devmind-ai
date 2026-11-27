@@ -2177,7 +2177,7 @@
             esc(previousExclusions) + '">' +
             '<button type="button" id="exec-start" class="primary small"' + (active ? ' disabled' : '') +
             '>Start replay</button>' +
-            '<div class="muted" style="font-size:10px;line-height:1.5">Containers run non-root with a read-only root, capped CPU and memory, restricted networking, and are removed on success, failure or timeout. Only predefined stages execute; scenario payloads never become shell commands.</div>' +
+            '<div class="muted" style="font-size:10px;line-height:1.5">Containers run non-root with a read-only root, capped CPU and memory, and are removed on success, failure or timeout. Builds and tests have no network access and use a preloaded Maven cache. Only predefined stages execute; scenario payloads never become shell commands.</div>' +
             '</div>' +
             '<section class="section"><div class="section-title">Runs (' + state.runs.length + ')</div>' +
             (runItems || '<div class="result-empty">No runs yet. A run builds both sides, executes selected tests and replays API scenarios.</div>') +
@@ -2255,10 +2255,14 @@
 
     function renderCertificate(cert) {
         const env = cert.environment || {};
+        const envValue = (value) => value === null || value === undefined || value === '' ? 'unknown' : value;
+        const envFlag = (value) => value === null || value === undefined ? 'unknown' : value ? 'yes' : 'no';
         const envRows = [
-            ['Profile', env.profile], ['Image', env.image], ['Network', env.networkMode],
-            ['User', env.containerUser], ['CPUs', env.cpus], ['Memory', env.memory],
-            ['PIDs', env.pidsLimit], ['Root read-only', env.rootFilesystemReadOnly ? 'yes' : 'no'],
+            ['Profile', envValue(env.profile)], ['Image', envValue(env.image)], ['Network', envValue(env.networkMode)],
+            ['User', envValue(env.containerUser)], ['CPUs', envValue(env.cpus)], ['Memory', envValue(env.memory)],
+            ['PIDs', envValue(env.pidsLimit)], ['Root read-only', envFlag(env.rootFilesystemReadOnly)],
+            ['Offline builds', envFlag(env.buildsOffline)], ['Isolated cache', envFlag(env.dependencyCacheIsolated)],
+            ['Policy', envValue(env.policyVersion)],
             ['Ignored fields', (env.jsonFieldExclusions || []).join(', ') || 'none']
         ].map((pair) => '<dt>' + esc(pair[0]) + '</dt><dd>' + esc(String(pair[1])) + '</dd>').join('');
         const source = (ref) => ref

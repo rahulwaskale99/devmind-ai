@@ -3,6 +3,8 @@ package com.devmind.ai.execution;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 
 @ConfigurationProperties(prefix = "devmind.execution")
@@ -10,6 +12,7 @@ public record ExecutionProperties(
         @DefaultValue("false") boolean enabled,
         @DefaultValue("docker") String dockerCommand,
         @DefaultValue("maven:3.9-eclipse-temurin-21") String buildImage,
+        @DefaultValue("") String mavenCacheDirectory,
         @DefaultValue("curlimages/curl:8.10.1") String requestImage,
         @DefaultValue("1000:1000") String containerUser,
         @DefaultValue("1.0") String cpus,
@@ -22,9 +25,22 @@ public record ExecutionProperties(
         @DefaultValue("PT5M") Duration startupTimeout,
         @DefaultValue("200000") int maxLogCharacters
 ) {
+    public static final String POLICY_VERSION = "offline-none-v1";
+    public static final String NETWORK_MODE =
+            "build/test: none; replay: per-run internal bridge";
+
     public ExecutionProperties {
         if (dockerCommand == null || dockerCommand.isBlank()) {
             throw new IllegalArgumentException("docker-command must not be blank");
+        }
+        if (enabled) {
+            if (mavenCacheDirectory == null || mavenCacheDirectory.isBlank()) {
+                throw new IllegalArgumentException("maven-cache-directory is required when execution is enabled");
+            }
+            Path cache = Path.of(mavenCacheDirectory);
+            if (!cache.isAbsolute() || !Files.isDirectory(cache) || !Files.isReadable(cache)) {
+                throw new IllegalArgumentException("maven-cache-directory must be an absolute readable directory");
+            }
         }
         if (!containerUser.matches("\\d+:\\d+")) {
             throw new IllegalArgumentException("container-user must be a uid:gid pair");

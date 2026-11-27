@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -46,7 +47,7 @@ public class CliDockerSandbox implements ExecutionSandbox {
         long started = System.nanoTime();
         SandboxResult result = executeWithTimeout(
                 DockerArguments.run(properties, task, false), task.timeout(),
-                () -> removeRunContainers(task.runId().toString()));
+                () -> cleanupAfterTimeout(task.runId().toString()));
         if (result.timedOut()) {
             log.warn("Sandbox task {} timed out after {}", task.name(), task.timeout());
         }
@@ -59,7 +60,7 @@ public class CliDockerSandbox implements ExecutionSandbox {
         long started = System.nanoTime();
         SandboxResult result = executeWithTimeout(
                 DockerArguments.run(properties, task, true), properties.startupTimeout(),
-                () -> removeRunContainers(task.runId().toString()));
+                () -> cleanupAfterTimeout(task.runId().toString()));
         if (result.timedOut()) {
             removeRunContainers(task.runId().toString());
             throw new SandboxException("Timed out starting sandbox container " + task.name());
@@ -100,14 +101,14 @@ public class CliDockerSandbox implements ExecutionSandbox {
         if (container == null) {
             return;
         }
-        try {
-            SandboxResult result = execute(
-                    List.of(properties.dockerCommand(), "rm", "--force", container.id()), ADMIN_TIMEOUT);
-            if (result.exitCode() != 0) {
-                log.debug("Container {} already gone: {}", container.id(), tail(result.output()));
-            }
-        } catch (SandboxException ex) {
-            log.debug("Could not remove container {}: {}", container.id(), ex.getMessage());
+        SandboxResult result = execute(
+                List.of(properties.dockerCommand(), "rm", "--force", container.id()), ADMIN_TIMEOUT);
+        if (result.timedOut()) {
+            throw new SandboxException("Timed out removing container " + container.id());
+        }
+        if (result.exitCode() != 0 && !missingResource(result.output(), "container")) {
+            throw new SandboxException("Could not remove container " + container.id() + ": "
+                    + tail(result.output()));
         }
     }
 
@@ -128,25 +129,50 @@ public class CliDockerSandbox implements ExecutionSandbox {
         if (network == null) {
             return;
         }
-        try {
-            execute(List.of(properties.dockerCommand(), "network", "rm", network.name()), ADMIN_TIMEOUT);
-        } catch (SandboxException ex) {
-            log.debug("Could not remove network {}: {}", network.name(), ex.getMessage());
+        SandboxResult result = execute(List.of(properties.dockerCommand(), "network", "rm", network.name()),
+                ADMIN_TIMEOUT);
+        if (result.timedOut()) {
+            throw new SandboxException("Timed out removing network " + network.name());
+        }
+        if (result.exitCode() != 0 && !missingResource(result.output(), "network")) {
+            throw new SandboxException("Could not remove network " + network.name() + ": " + tail(result.output()));
         }
     }
 
     @Override
     public void removeRunContainers(String runId) {
-        try {
-            SandboxResult listed = execute(List.of(properties.dockerCommand(), "ps", "--all", "--quiet",
-                    "--filter", "label=waskel.managed=true", "--filter", "label=waskel.run=" + runId),
-                    ADMIN_TIMEOUT);
-            for (String id : ids(listed.output())) {
-                execute(List.of(properties.dockerCommand(), "rm", "--force", id), ADMIN_TIMEOUT);
-            }
-        } catch (SandboxException ex) {
-            log.debug("Container cleanup for run {} failed: {}", runId, ex.getMessage());
+        SandboxResult listed = execute(List.of(properties.dockerCommand(), "ps", "--all", "--quiet",
+                "--filter", "label=waskel.managed=true", "--filter", "label=waskel.run=" + runId),
+                ADMIN_TIMEOUT);
+        if (listed.timedOut() || listed.exitCode() != 0) {
+            throw new SandboxException("Could not list containers for run " + runId + ": " + tail(listed.output()));
         }
+        for (String id : ids(listed.output())) {
+            SandboxResult removed = execute(List.of(properties.dockerCommand(), "rm", "--force", id), ADMIN_TIMEOUT);
+            if (removed.timedOut() || (removed.exitCode() != 0 && !missingResource(removed.output(), "container"))) {
+                throw new SandboxException("Could not remove container " + id + " for run " + runId + ": "
+                        + tail(removed.output()));
+            }
+        }
+        SandboxResult remaining = execute(List.of(properties.dockerCommand(), "ps", "--all", "--quiet",
+                "--filter", "label=waskel.managed=true", "--filter", "label=waskel.run=" + runId),
+                ADMIN_TIMEOUT);
+        if (remaining.timedOut() || remaining.exitCode() != 0 || !ids(remaining.output()).isEmpty()) {
+            throw new SandboxException("Containers remain for run " + runId + ": " + tail(remaining.output()));
+        }
+    }
+
+    private void cleanupAfterTimeout(String runId) {
+        try {
+            removeRunContainers(runId);
+        } catch (SandboxException ex) {
+            log.warn("Container cleanup after timeout for run {} failed: {}", runId, ex.getMessage());
+        }
+    }
+
+    private static boolean missingResource(String output, String resource) {
+        String normalized = output.toLowerCase(Locale.ROOT);
+        return normalized.contains("no such " + resource) || normalized.contains("not found");
     }
 
     /**
@@ -198,7 +224,6 @@ public class CliDockerSandbox implements ExecutionSandbox {
             throw new SandboxException("Interrupted while waiting for docker command", ex);
         }
         if (!finished) {
-            onTimeout.run();
             process.destroyForcibly();
             try {
                 process.waitFor(10, TimeUnit.SECONDS);
@@ -210,6 +235,9 @@ public class CliDockerSandbox implements ExecutionSandbox {
             reader.join(10_000);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+        }
+        if (!finished) {
+            onTimeout.run();
         }
         int exitCode = finished ? process.exitValue() : -1;
         return new SandboxResult(!finished, exitCode, output.toString(), 0);

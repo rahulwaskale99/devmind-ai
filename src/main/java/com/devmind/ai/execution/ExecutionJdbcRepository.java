@@ -3,6 +3,8 @@ package com.devmind.ai.execution;
 import com.devmind.ai.behaviour.Outcome;
 import com.devmind.ai.common.SqlTime;
 import com.devmind.ai.replay.Comparison;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -18,28 +20,39 @@ import java.util.UUID;
 @Repository
 public class ExecutionJdbcRepository {
     private static final String RUN_SELECT = """
-            SELECT id, plan_id, status, execution_status, profile, error_code, error_message,
+            SELECT id, plan_id, status, execution_status, profile, image, network_mode,
+                   environment_snapshot, error_code, error_message,
                    request_exclusions, started_at, finished_at, created_at
             FROM execution_runs
             """;
 
     private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper;
 
-    public ExecutionJdbcRepository(JdbcTemplate jdbcTemplate) {
+    public ExecutionJdbcRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
         this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
     }
 
     public void insertRun(UUID id, UUID projectId, UUID planId, UUID requestedBy,
-                          ExecutionProfile profile, String image, String networkMode,
+                          ExecutionProfile profile, ExecutionDtos.ExecutionEnvironment environment,
                           String requestExclusions, Instant now) {
+        String snapshot;
+        try {
+            snapshot = objectMapper.writeValueAsString(environment);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Could not serialize execution environment", ex);
+        }
+        String networkMode = ExecutionProperties.POLICY_VERSION.equals(environment.policyVersion())
+                ? "isolated" : environment.networkMode();
         jdbcTemplate.update("""
                         INSERT INTO execution_runs
                             (id, project_id, plan_id, requested_by, profile, status, execution_status,
-                             image, network_mode, request_exclusions, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, 'QUEUED', 'NOT_EVALUATED', ?, ?, ?, ?, ?)
+                             image, network_mode, environment_snapshot, request_exclusions, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'QUEUED', 'NOT_EVALUATED', ?, ?, CAST(? AS JSONB), ?, ?, ?)
                         """,
-                id, projectId, planId, requestedBy, profile.name(), image, networkMode,
-                requestExclusions, SqlTime.utc(now), SqlTime.utc(now));
+                id, projectId, planId, requestedBy, profile.name(), environment.image(), networkMode,
+                snapshot, requestExclusions, SqlTime.utc(now), SqlTime.utc(now));
     }
 
     public void markRunning(UUID id, Instant now) {
@@ -208,6 +221,7 @@ public class ExecutionJdbcRepository {
                 RunStatus.valueOf(resultSet.getString("status")),
                 EvaluationStatus.valueOf(resultSet.getString("execution_status")),
                 ExecutionProfile.valueOf(resultSet.getString("profile")),
+                environment(resultSet),
                 resultSet.getString("error_code"),
                 resultSet.getString("error_message"),
                 splitExclusions(resultSet.getString("request_exclusions")),
@@ -215,6 +229,24 @@ public class ExecutionJdbcRepository {
                 instant(resultSet, "finished_at"),
                 instant(resultSet, "created_at")
         );
+    }
+
+    private ExecutionDtos.ExecutionEnvironment environment(ResultSet resultSet) throws SQLException {
+        String snapshot = resultSet.getString("environment_snapshot");
+        if (snapshot != null && !snapshot.isBlank()) {
+            try {
+                return objectMapper.readValue(snapshot, ExecutionDtos.ExecutionEnvironment.class);
+            } catch (JsonProcessingException ex) {
+                throw new IllegalStateException("Could not read execution environment snapshot", ex);
+            }
+        }
+        return new ExecutionDtos.ExecutionEnvironment(
+                resultSet.getString("profile"),
+                resultSet.getString("image"),
+                resultSet.getString("network_mode"),
+                null, null, null, null, null,
+                splitExclusions(resultSet.getString("request_exclusions")),
+                null, null, "legacy-unknown");
     }
 
     private static List<String> splitExclusions(String value) {
