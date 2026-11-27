@@ -289,7 +289,7 @@ public class GraphQueryRepository {
 
     private ArchitectureViewResponse packageArchitecture(UUID projectId) {
         List<ArchitectureNode> nodes = jdbcTemplate.query("""
-                        SELECT coalesce(n.package_name, '(default)') AS package_name,
+                        SELECT coalesce(nullif(n.package_name, ''), '(default)') AS package_name,
                                min(f.path) AS file_path,
                                count(*) FILTER (WHERE n.kind IN
                                    ('CLASS', 'INTERFACE', 'ENUM', 'RECORD', 'ANNOTATION')) AS type_count,
@@ -297,8 +297,8 @@ public class GraphQueryRepository {
                                count(*) FILTER (WHERE n.is_test) AS test_count
                         FROM code_nodes n
                         JOIN repository_files f ON f.id = n.file_id
-                        WHERE n.project_id = ?
-                        GROUP BY coalesce(n.package_name, '(default)')
+                        WHERE n.project_id = ? AND n.package_name IS NOT NULL
+                        GROUP BY coalesce(nullif(n.package_name, ''), '(default)')
                         ORDER BY package_name
                         """,
                 (resultSet, rowNumber) -> {
@@ -321,8 +321,8 @@ public class GraphQueryRepository {
                 projectId);
         List<ArchitectureEdge> edges = jdbcTemplate.query("""
                         SELECT e.kind,
-                               coalesce(sn.package_name, '(default)') AS source_id,
-                               coalesce(tn.package_name, '(default)') AS target_id,
+                               coalesce(nullif(sn.package_name, ''), '(default)') AS source_id,
+                               coalesce(nullif(tn.package_name, ''), '(default)') AS target_id,
                                count(*) AS weight,
                                (array_agg(f.path ORDER BY e.id))[1] AS file_path,
                                (array_agg(e.line_number ORDER BY e.id))[1] AS line_number,
@@ -332,7 +332,8 @@ public class GraphQueryRepository {
                         JOIN code_nodes tn ON tn.id = e.target_node_id
                         JOIN repository_files f ON f.id = e.file_id
                         WHERE e.project_id = ? AND e.kind IN ('DEPENDS_ON', 'EXTENDS', 'IMPLEMENTS')
-                          AND coalesce(sn.package_name, '(default)') <> coalesce(tn.package_name, '(default)')
+                          AND coalesce(nullif(sn.package_name, ''), '(default)')
+                              <> coalesce(nullif(tn.package_name, ''), '(default)')
                         GROUP BY e.kind, source_id, target_id
                         ORDER BY source_id, target_id, e.kind
                         """,
