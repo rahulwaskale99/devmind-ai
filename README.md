@@ -6,7 +6,7 @@ I built it for developers who are exploring a codebase, getting familiar with a 
 
 I treated this as an end-to-end backend project, not just a thin wrapper around an LLM API. I wanted to work through document parsing and chunking, embeddings, vector retrieval, user-scoped data, asynchronous processing and recovery, conversation history, usage limits, and swappable AI providers in one working application.
 
-The same project then went further: it ingests Java/Spring Boot repository ZIPs into an evidence-backed graph — files, types, methods, calls, inheritance, Spring endpoints and JPA entities — and exposes that graph through **WASKEL**, a graph-first architecture intelligence UI at `/app/`. Phase 2 adds behaviour capture and a replay foundation that compares recorded evidence only; it does **not** execute repository code or simulate production behaviour.
+The same project then went further: it ingests Java/Spring Boot repository ZIPs into an evidence-backed graph — files, types, methods, calls, inheritance, Spring endpoints and JPA entities — and exposes that graph through **WASKEL**, a graph-first architecture intelligence UI at `/app/`. Phase 2 adds behaviour capture and replay plans built from captured evidence. Phase 3 executes those plans in disposable Docker containers, compares real outcomes, and issues a **Change Replay Certificate** that states what ran, what it verified and what remains unknown.
 
 ## What I built
 
@@ -22,9 +22,12 @@ The same project then went further: it ingests Java/Spring Boot repository ZIPs 
 - Interactive architecture views grouped by type, package or file, with circular-dependency detection (Tarjan SCC), shortest dependency paths, and a node inspector showing annotations, source excerpt and evidence.
 - Behaviour capture: scenarios, API exchanges, test evidence, business invariants, and scenario-to-node links (`ENTRY_POINT`, `EXERCISES`, `VERIFIES`, `IMPACTS`).
 - Replay foundation: baseline/candidate versions, replay plans built from captured evidence, candidate outcome recording, evidence-only comparison, and a Change Replay Report with findings and explicit limitations.
+- Isolated execution: a Docker CLI sandbox with non-root users, a read-only root filesystem, dropped capabilities, `no-new-privileges`, CPU/memory/PID/time limits, restricted networking, read-only source mounts, a controlled writable work directory and cleanup on success, failure and timeout. No Docker socket reaches executed code.
+- Controlled replay: baseline and candidate are snapshotted and built independently; the plan's selected Maven tests run offline; the candidate is served and each API scenario is replayed over HTTP with captured status, body and duration.
+- Change Replay Certificate: executed and unverified scenarios with reasons, behaviour differences with configurable JSON field exclusions, test results, invariant status, execution errors, environment metadata and source hashes.
 - Actuator health, springdoc Swagger UI, Flyway schema migrations, graceful shutdown, and a working Maven wrapper.
 
-Full application simulation, automated code execution and production behaviour prediction are **not implemented**; Phase 2 stores contracts and evidence for them.
+Full application simulation and production behaviour prediction are **not implemented**. Execution is an opt-in, isolated replay of a plan's selected tests and API scenarios; it does not simulate arbitrary traffic, multi-request sessions or production data, and it never replays production writes or events.
 
 ## WASKEL UI
 
@@ -159,7 +162,7 @@ Open `http://localhost:8080/app/` and sign in. The UI is a static, offline D3 ap
 | --- | --- |
 | Left | Repository selector, graph facts (nodes, edges, types, methods, API endpoints, cycles), explorer search, behaviour scenarios, replay versions and plans |
 | Center | Architecture graph grouped by type, package or file; callers; impact; API request flow; circular-dependency components; shortest dependency paths. Zoom, pan, drag and fit are supported. |
-| Right | Inspector: file and line range, annotations, source excerpt, incoming/outgoing edges with resolution, a link to every piece of evidence, plus scenario capture forms and the Change Replay Report |
+| Right | Inspector: file and line range, annotations, source excerpt, incoming/outgoing edges with resolution, a link to every piece of evidence, plus scenario capture forms, the Change Replay Report and the Execution tab (start runs, step logs, scenario outcomes, certificate, graph highlighting) |
 
 Honesty rules enforced by the graph:
 
@@ -167,9 +170,35 @@ Honesty rules enforced by the graph:
 - Package and file nodes are aggregations of stored nodes; edges between them are only edges that already exist between members. Architecture views do not invent relationships.
 - Circular dependencies come from Tarjan SCC over stored `DEPENDS_ON`, `EXTENDS` and `IMPLEMENTS` edges. The canvas lists component topology without drawing edges it cannot attribute.
 - Request-flow edges expose their stored resolution (`RESOLVED`, `ANNOTATION`, `CONVENTION`); unresolved targets are not rendered.
-- Replay comparisons use recorded baseline/candidate evidence only. Missing evidence remains `UNKNOWN`, and the report states that no repository code was executed.
+- Replay comparisons use recorded baseline/candidate evidence; an executed run writes its real candidate outcomes back as `RECORDED` evidence. Missing or unexecuted evidence remains `UNKNOWN` and is listed under unverified scenarios, never reported as passing.
 
 Phase 2 completion demonstrates: upload a Java repository, open its architecture graph, select a class and inspect relationships and evidence, trace an endpoint's request flow, then create a scenario, capture an API exchange, link it to the endpoint node, plan a replay and record a candidate outcome to produce a report.
+
+Phase 3 completion demonstrates, with automated tests in CI: build a known Java fixture in isolation, run its selected test, execute baseline and candidate independently, persist the real results, detect a deliberate regression (`DAILY_LIMIT` lowered from 1000 to 500) through both the failing test and the HTTP comparison, emit a certificate containing only real execution evidence, and exercise failed builds, a candidate that never starts, test timeouts and container cleanup.
+
+## Isolated execution
+
+Execution is off by default. Enable it where the application can reach a Docker daemon and has the `maven:3.9-eclipse-temurin-21` and `curlimages/curl:8.10.1` images available:
+
+```bash
+EXECUTION_ENABLED=true ./mvnw spring-boot:run
+```
+
+Compose keeps execution disabled: the application container has neither the Docker CLI nor socket access. That is deliberate — enable execution only on a host where the server process is trusted to drive the local daemon.
+
+Start a run from the WASKEL **Execution** tab or `POST /api/v1/repositories/{id}/replay/plans/{planId}/runs`:
+
+| Profile | Stages |
+| --- | --- |
+| `BUILD_ONLY` | Baseline and candidate prepare and build |
+| `BUILD_AND_TESTS` | Adds the plan-selected Maven tests, run offline |
+| `FULL` | Adds serving the candidate and replaying each API scenario |
+
+Every workload container runs with `--user 1000:1000`, `--init`, `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only root filesystem, a `noexec` tmpfs for `/tmp`, `--pids-limit 256`, `--cpus 1.0`, `--memory 768m` and no privilege escalation. Repository source is bind-mounted read-only; only a per-run workspace and Maven cache are writable. Tests run on `--network none`; build and serve use an internal bridge. Containers are labelled and removed after success, failure or timeout, and labelled leftovers are swept at startup.
+
+Only predefined command templates execute (`mvn -DskipTests package`, an offline `mvn test` with a resolved selector, `java -jar` and `curl`). Scenario payloads choose paths and expectations; they never become shell commands. The server never compiles or runs uploaded source in its own process.
+
+A run reports step-by-step evidence (side, phase, status, exit code, duration, log tail) and per-scenario outcomes. The certificate separates **executed** scenarios from **unverified** ones with reasons such as `SERVE_FAILED`, `BUILD_FAILED` or `not executed in this run`; run status is `COMPLETED`, `FAILED` (baseline build failed) or `TIMED_OUT`, and evaluation is `EXECUTED`, `PARTIAL` or `NOT_EVALUATED`. `PARTIAL` is used whenever a timeout occurred, the candidate was not built, or an expected execution was never attempted.
 
 The Docker image build packages the JAR with tests skipped; CI is the test-running path.
 
@@ -202,7 +231,8 @@ Startup requeues every document left in PROCESSING so chunks without embeddings 
 | `src/main/java/com/devmind/ai/chat` | Context assembly, cited answers, conversations, and quota |
 | `src/main/java/com/devmind/ai/repository` | Secure ZIP ingestion, JavaParser graph analysis, graph queries and architecture views |
 | `src/main/java/com/devmind/ai/behaviour` | Behaviour scenarios, captures, test evidence, invariants and graph links |
-| `src/main/java/com/devmind/ai/replay` | Replay versions, plans, evidence comparison, report and execution-engine boundary |
+| `src/main/java/com/devmind/ai/replay` | Replay versions, plans, evidence comparison, report and execution availability |
+| `src/main/java/com/devmind/ai/execution` | Isolated Docker sandbox, orchestration, comparison and the Change Replay Certificate |
 | `src/main/resources/static/app` | WASKEL D3 UI (HTML, CSS, JS, vendored D3) |
 | `src/main/resources/db/migration` | Flyway schema migrations |
 | `src/test` | Unit tests and Testcontainers-backed API integration tests |

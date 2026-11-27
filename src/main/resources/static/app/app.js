@@ -1911,7 +1911,8 @@
             (run.errorCode ? '<div class="finding" style="--fc:#f87171"><div class="title">' + esc(run.errorCode) +
                 '</div><div class="detail">' + esc(run.errorMessage || '') + '</div></div>' : '') +
             (steps || '<div class="result-empty">No steps recorded yet.</div>') +
-            (results ? '<div class="section-title" style="margin-top:10px">Scenario outcomes</div>' + results : '') +
+            (results ? '<div class="section-title" style="margin-top:10px">Scenario outcomes</div>' + results +
+                '<div class="action-row"><button data-exec-clear="true">Clear graph highlight</button></div>' : '') +
             (invariants ? '<div class="section-title" style="margin-top:10px">Invariants</div>' + invariants : '') +
             (run.jsonFieldExclusions && run.jsonFieldExclusions.length
                 ? '<div class="muted" style="font-size:10px;margin-top:6px">Body fields ignored: ' +
@@ -1963,8 +1964,7 @@
             (invariants ? '<div class="section-title" style="margin-top:10px">Invariant results</div>' + invariants : '') +
             '<div class="section-title" style="margin-top:10px">Environment</div><dl class="exec-env">' + envRows + '</dl>' +
             execList('Limitations', cert.limitations) +
-            '<div class="action-row"><button data-exec-load="' + esc(cert.runId) + '">Reload run</button>' +
-            '<button data-exec-clear="true">Clear graph highlight</button></div></section>';
+            '<div class="action-row"><button data-exec-load="' + esc(cert.runId) + '">Reload run</button></div></section>';
     }
 
     /* -------------------------------------------------------- interactions */

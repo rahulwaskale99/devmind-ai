@@ -96,6 +96,29 @@ Each chat request reserves quota before retrieval. No-context answers and failed
 
 Repository analysis runs on its own executor with the same single-instance assumptions as ingestion. The repository ZIP limits are independent of the 5 MiB document upload limit.
 
+## Isolated execution
+
+Execution is disabled by default. Enabling it makes the server shell out to the Docker CLI; workload containers never receive the Docker socket.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `EXECUTION_ENABLED` | `false` | Registers the Docker sandbox and sweeper; when false, run starts fail with `EXECUTION_DISABLED`. |
+| `EXECUTION_DOCKER_COMMAND` | `docker` | Docker CLI executable; must not be blank. |
+| `EXECUTION_BUILD_IMAGE` | `maven:3.9-eclipse-temurin-21` | Image for prepare, build and test stages. |
+| `EXECUTION_REQUEST_IMAGE` | `curlimages/curl:8.10.1` | Image for API replay requests. |
+| `EXECUTION_CONTAINER_USER` | `1000:1000` | Container `uid:gid`; must match the workspace ownership used for writable mounts. |
+| `EXECUTION_CPUS` | `1.0` | CPU limit per container. |
+| `EXECUTION_MEMORY` | `768m` | Memory limit per container; swap is capped to the same value. |
+| `EXECUTION_PIDS_LIMIT` | `256` | Process/thread limit per container. |
+| `EXECUTION_TMPFS_MB` | `128` | Size of the `noexec`, `nosuid` `/tmp` tmpfs (minimum 16). |
+| `EXECUTION_BUILD_TIMEOUT` | `PT10M` | Baseline/candidate build timeout. |
+| `EXECUTION_TEST_TIMEOUT` | `PT2M` | Selected test execution timeout. |
+| `EXECUTION_REQUEST_TIMEOUT` | `PT90S` | Per-scenario HTTP replay timeout. |
+| `EXECUTION_STARTUP_TIMEOUT` | `PT5M` | Candidate JVM startup timeout. |
+| `EXECUTION_MAX_LOG_CHARS` | `200000` | Captured output per container (minimum 1000). |
+
+The images must be pullable, or pre-pulled, on the host that runs the server. Compose does not enable execution because the application container has neither the Docker CLI nor socket access.
+
 ## Fixed application settings
 
 These are set in `application.yml` rather than exposed as dedicated environment placeholders:
