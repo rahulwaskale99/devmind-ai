@@ -1,0 +1,1884 @@
+(() => {
+    'use strict';
+
+    const $ = (id) => document.getElementById(id);
+
+    const KIND_COLORS = {
+        CLASS: '#2dd4bf', INTERFACE: '#22d3ee', ENUM: '#60a5fa', RECORD: '#818cf8',
+        ANNOTATION: '#c084fc', PACKAGE: '#a78bfa', FILE: '#94a3b8', METHOD: '#7dd3fc',
+        CONSTRUCTOR: '#67e8f9', API_ENDPOINT: '#fb923c', DATABASE_TABLE: '#f472b6'
+    };
+    const EDGE_COLORS = {
+        CALLS: '#2dd4bf', DEPENDS_ON: '#a78bfa', EXTENDS: '#fb923c', IMPLEMENTS: '#fb923c',
+        USES_ENTITY: '#f472b6', ACCESSES_ENTITY: '#f472b6', HANDLED_BY: '#22d3ee',
+        MAPS_TO_TABLE: '#f472b6', CONTAINS: '#475569'
+    };
+    const OUTCOME_CLASS = {
+        PASSED: 'good', FAILED: 'bad', ERROR: 'bad', SKIPPED: 'warn', UNKNOWN: ''
+    };
+    const SEVERITY_COLOR = { HIGH: '#f87171', MEDIUM: '#fbbf24', LOW: '#8b97a8', INFO: '#22d3ee' };
+
+    const state = {
+        session: null,
+        repos: [],
+        repo: null,
+        summary: null,
+        cycles: null,
+        view: 'ARCHITECTURE',
+        groupBy: 'TYPE',
+        tab: 'inspector',
+        selectedNodeId: null,
+        selectedGroupId: null,
+        nodeCache: new Map(),
+        detailCache: new Map(),
+        inspectorHtml: '',
+        flowRoot: null,
+        flowPicker: false,
+        pathTarget: null,
+        pathsResult: null,
+        affected: null,
+        scenarios: [],
+        scenario: null,
+        versions: [],
+        plans: [],
+        report: null,
+        arch: null,
+        graphNodes: [],
+        graphRawLinks: [],
+        simulation: null,
+        pollTimer: null
+    };
+
+    let zoom = null;
+    let rootGroup = null;
+    let linkGroup = null;
+    let nodeGroup = null;
+    let searchTimer = null;
+    let toastTimer = null;
+
+    /* ---------------------------------------------------------------- utils */
+
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+    }
+
+    function fmtDate(value) {
+        if (!value) return '';
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+    }
+
+    function truncate(value, max) {
+        const text = String(value == null ? '' : value);
+        return text.length <= max ? text : text.slice(0, max - 1) + '…';
+    }
+
+    function kindBadge(kind) {
+        const color = KIND_COLORS[kind] || '#8b97a8';
+        return `<span class="kind-badge" style="--c:${color}">${esc(kind)}</span>`;
+    }
+
+    function toast(message, ok) {
+        const el = $('toast');
+        el.textContent = message;
+        el.className = 'toast' + (ok ? ' ok' : '');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.add('hidden'), ok ? 2600 : 6000);
+    }
+
+    function safe(promise) {
+        if (promise && typeof promise.catch === 'function') {
+            promise.catch((error) => toast(error.message || 'Request failed'));
+        }
+        return promise;
+    }
+
+    class ApiError extends Error {
+        constructor(message, status, code) {
+            super(message);
+            this.status = status;
+            this.code = code;
+        }
+    }
+
+    async function request(path, options = {}) {
+        const headers = Object.assign({}, options.headers || {});
+        const init = { method: options.method || 'GET', headers };
+        if (state.session) headers.Authorization = 'Bearer ' + state.session.token;
+        if (options.json !== undefined) {
+            headers['Content-Type'] = 'application/json';
+            init.body = JSON.stringify(options.json);
+        } else if (options.body !== undefined) {
+            init.body = options.body;
+        }
+        let response;
+        try {
+            response = await fetch(path, init);
+        } catch (error) {
+            throw new ApiError('Cannot reach the WASKEL API', 0, 'NETWORK');
+        }
+        if (response.status === 401 && !path.startsWith('/api/v1/auth/')) {
+            signOut();
+            throw new ApiError('Session expired. Sign in again.', 401, 'UNAUTHORIZED');
+        }
+        if (!response.ok) {
+            let detail = 'Request failed (' + response.status + ')';
+            let code = null;
+            try {
+                const problem = await response.json();
+                detail = problem.detail || problem.message || detail;
+                code = problem.code || problem.title || null;
+            } catch (ignored) { /* non-JSON error */ }
+            throw new ApiError(detail, response.status, code);
+        }
+        if (response.status === 204) return null;
+        const text = await response.text();
+        return text ? JSON.parse(text) : null;
+    }
+
+    function repoPath(suffix) {
+        return '/api/v1/repositories/' + state.repo.id + (suffix || '');
+    }
+
+    /* ---------------------------------------------------------------- auth */
+
+    function showApp() {
+        $('auth-overlay').classList.add('hidden');
+        $('app').classList.remove('hidden');
+    }
+
+    function showAuth() {
+        $('app').classList.add('hidden');
+        $('auth-overlay').classList.remove('hidden');
+    }
+
+    function signOut() {
+        state.session = null;
+        sessionStorage.removeItem('waskel.session');
+        stopPolling();
+        if (state.simulation) state.simulation.stop();
+        state.repo = null;
+        state.repos = [];
+        state.selectedNodeId = null;
+        showAuth();
+    }
+
+    function setAuthMode(mode) {
+        state.authMode = mode;
+        const login = mode === 'login';
+        $('auth-tab-login').classList.toggle('active', login);
+        $('auth-tab-register').classList.toggle('active', !login);
+        $('auth-name-row').classList.toggle('hidden', login);
+        $('auth-submit').textContent = login ? 'Sign in' : 'Create account';
+        $('auth-password').autocomplete = login ? 'current-password' : 'new-password';
+        $('auth-error').textContent = '';
+    }
+
+    async function submitAuth(event) {
+        event.preventDefault();
+        const email = $('auth-email').value.trim();
+        const password = $('auth-password').value;
+        const mode = state.authMode || 'login';
+        const body = { email, password };
+        if (mode === 'register') body.displayName = $('auth-name').value.trim();
+        $('auth-submit').disabled = true;
+        $('auth-error').textContent = '';
+        try {
+            const session = await request('/api/v1/auth/' + (mode === 'register' ? 'register' : 'login'), {
+                method: 'POST', json: body
+            });
+            state.session = { token: session.accessToken, user: session.user };
+            sessionStorage.setItem('waskel.session', JSON.stringify(state.session));
+            showApp();
+            await loadRepositories();
+        } catch (error) {
+            $('auth-error').textContent = error.message;
+        } finally {
+            $('auth-submit').disabled = false;
+        }
+    }
+
+    /* ------------------------------------------------------------ repository */
+
+    function setRepoStatus(text, cls) {
+        const el = $('repo-status');
+        el.textContent = text;
+        el.className = 'repo-status' + (cls ? ' ' + cls : '');
+    }
+
+    function updateRepoPill() {
+        $('repo-pill').textContent = state.repo
+            ? state.repo.name + ' · ' + state.repo.status
+            : 'No repository';
+    }
+
+    function renderRepoSelect() {
+        const select = $('repo-select');
+        select.innerHTML = '';
+        if (!state.repos.length) {
+            const opt = document.createElement('option');
+            opt.textContent = 'No repositories';
+            opt.value = '';
+            select.appendChild(opt);
+            return;
+        }
+        for (const repo of state.repos) {
+            const opt = document.createElement('option');
+            opt.value = repo.id;
+            opt.textContent = repo.name + ' (' + repo.status.toLowerCase() + ')';
+            select.appendChild(opt);
+        }
+        if (state.repo) select.value = state.repo.id;
+    }
+
+    function resetRepoState() {
+        stopPolling();
+        state.summary = null;
+        state.cycles = null;
+        state.arch = null;
+        state.selectedNodeId = null;
+        state.selectedGroupId = null;
+        state.nodeCache.clear();
+        state.detailCache.clear();
+        state.flowRoot = null;
+        state.flowPicker = false;
+        state.pathTarget = null;
+        state.pathsResult = null;
+        state.affected = null;
+        state.scenarios = [];
+        state.scenario = null;
+        state.versions = [];
+        state.plans = [];
+        state.report = null;
+        state.inspectorHtml = '';
+        state.view = 'ARCHITECTURE';
+        syncViewChrome();
+        $('scenario-list').innerHTML = '';
+        $('version-list').innerHTML = '';
+        $('plan-list').innerHTML = '';
+        $('search-results').innerHTML = '';
+        $('node-search').value = '';
+        $('tab-scenario').disabled = true;
+        $('tab-report').disabled = true;
+        updateStats(null);
+        showInspectorHtml('<div class="empty-panel"><h3>No node selected</h3>' +
+            '<p>Click a node in the graph to inspect its file, line range, annotations, dependencies and evidence.</p></div>');
+        setTab('inspector');
+    }
+
+    async function loadRepositories(preferredId) {
+        const page = await request('/api/v1/repositories?page=0&size=50');
+        state.repos = page.content || [];
+        renderRepoSelect();
+        if (!state.repos.length) {
+            setRepoStatus('No repositories yet. Upload a Java/Spring ZIP to build an evidence graph.');
+            renderEmptyGraph('Upload a Java or Spring Boot repository ZIP to build the architecture graph.');
+            updateRepoPill();
+            return;
+        }
+        const fallback = state.repos.find((r) => r.status === 'READY') || state.repos[0];
+        await openRepository(preferredId || (state.repo && state.repo.id) || fallback.id);
+    }
+
+    async function openRepository(id) {
+        state.repo = state.repos.find((r) => r.id === id) || null;
+        if (!state.repo) return;
+        $('repo-select').value = state.repo.id;
+        updateRepoPill();
+        resetRepoState();
+        if (state.repo.status === 'PROCESSING') {
+            setRepoStatus('Analyzing repository… ' + state.repo.fileCount + ' files stored so far.');
+            renderEmptyGraph('Repository analysis in progress. The graph appears when parsing completes.');
+            schedulePoll();
+            return;
+        }
+        if (state.repo.status === 'FAILED') {
+            setRepoStatus('Analysis failed' + (state.repo.errorCode ? ' (' + state.repo.errorCode + ')' : '') +
+                '. Retry by uploading again.', 'error');
+            renderEmptyGraph('Repository analysis failed. No graph is available.');
+            return;
+        }
+        setRepoStatus('READY · ' + state.repo.fileCount + ' files (' + state.repo.javaFileCount +
+            ' Java) · ' + state.repo.nodeCount + ' nodes · ' + state.repo.edgeCount + ' edges', 'ready');
+        await loadRepoData();
+    }
+
+    function schedulePoll() {
+        stopPolling();
+        state.pollTimer = setTimeout(async () => {
+            try {
+                const repo = await request('/api/v1/repositories/' + state.repo.id);
+                state.repo = repo;
+                const index = state.repos.findIndex((r) => r.id === repo.id);
+                if (index >= 0) state.repos[index] = repo;
+                renderRepoSelect();
+                updateRepoPill();
+                if (repo.status === 'READY') {
+                    await openRepository(repo.id);
+                } else if (repo.status === 'FAILED') {
+                    await openRepository(repo.id);
+                } else {
+                    setRepoStatus('Analyzing repository… ' + repo.fileCount + ' files stored so far.');
+                    schedulePoll();
+                }
+            } catch (error) {
+                setRepoStatus(error.message, 'error');
+                schedulePoll();
+            }
+        }, 2500);
+    }
+
+    function stopPolling() {
+        if (state.pollTimer) {
+            clearTimeout(state.pollTimer);
+            state.pollTimer = null;
+        }
+    }
+
+    async function uploadRepository(file) {
+        if (!file) return;
+        const form = new FormData();
+        form.append('file', file);
+        $('upload-btn').disabled = true;
+        try {
+            const repo = await request('/api/v1/repositories', { method: 'POST', body: form });
+            toast('Repository accepted. Parsing started.', true);
+            state.repos = [repo].concat(state.repos.filter((r) => r.id !== repo.id));
+            await openRepository(repo.id);
+        } catch (error) {
+            toast(error.message);
+        } finally {
+            $('upload-btn').disabled = false;
+            $('upload-input').value = '';
+        }
+    }
+
+    async function loadRepoData() {
+        const rid = state.repo.id;
+        try {
+            const [summary, cycles, scenarios, versions, plans] = await Promise.all([
+                request(repoPath('/graph/summary')),
+                request(repoPath('/graph/cycles')),
+                request(repoPath('/scenarios')),
+                request(repoPath('/replay/versions')),
+                request(repoPath('/replay/plans'))
+            ]);
+            if (!state.repo || state.repo.id !== rid) return;
+            state.summary = summary;
+            state.cycles = cycles;
+            state.scenarios = scenarios || [];
+            state.versions = versions || [];
+            state.plans = plans || [];
+            updateStats(summary, cycles);
+            renderScenarios();
+            renderVersions();
+            renderPlans();
+        } catch (error) {
+            toast(error.message);
+        }
+        await renderView(true);
+    }
+
+    function updateStats(summary, cycles) {
+        const byKind = (summary && summary.nodesByKind) || {};
+        const typeCount = ['CLASS', 'INTERFACE', 'ENUM', 'RECORD', 'ANNOTATION']
+            .reduce((total, kind) => total + (byKind[kind] || 0), 0);
+        const methodCount = (byKind.METHOD || 0) + (byKind.CONSTRUCTOR || 0);
+        const apiCount = byKind.API_ENDPOINT || 0;
+        const cycleCount = cycles ? cycles.count : (state.cycles ? state.cycles.count : null);
+        $('stat-nodes').textContent = summary ? summary.nodeCount : '-';
+        $('stat-edges').textContent = summary ? summary.edgeCount : '-';
+        $('stat-types').textContent = summary ? typeCount : '-';
+        $('stat-methods').textContent = summary ? methodCount : '-';
+        $('stat-tests').textContent = summary ? apiCount : '-';
+        $('stat-cycles').textContent = cycleCount == null ? '-' : cycleCount;
+    }
+
+    /* --------------------------------------------------------------- graph */
+
+    const svg = d3.select('#graph');
+    const width = () => $('graph').clientWidth || 900;
+    const height = () => $('graph').clientHeight || 600;
+
+    function initGraph() {
+        svg.selectAll('*').remove();
+        const defs = svg.append('defs');
+        defs.append('marker')
+            .attr('id', 'arrow')
+            .attr('viewBox', '0 -4 8 8')
+            .attr('refX', 14)
+            .attr('refY', 0)
+            .attr('markerWidth', 6)
+            .attr('markerHeight', 6)
+            .attr('orient', 'auto')
+            .append('path')
+            .attr('d', 'M0,-3L7,0L0,3')
+            .attr('fill', '#4b5563');
+        rootGroup = svg.append('g');
+        linkGroup = rootGroup.append('g').attr('class', 'links');
+        nodeGroup = rootGroup.append('g').attr('class', 'nodes');
+        zoom = d3.zoom().scaleExtent([0.1, 4]).on('zoom', (event) => {
+            rootGroup.attr('transform', event.transform);
+        });
+        svg.call(zoom).on('dblclick.zoom', null);
+        svg.call(zoom.transform, d3.zoomIdentity);
+    }
+
+    function renderEmptyGraph(message) {
+        if (state.simulation) {
+            state.simulation.stop();
+            state.simulation = null;
+        }
+        state.graphNodes = [];
+        state.graphRawLinks = [];
+        if (nodeGroup) nodeGroup.selectAll('*').remove();
+        if (linkGroup) linkGroup.selectAll('*').remove();
+        const el = $('graph-empty');
+        el.textContent = message;
+        el.classList.remove('hidden');
+    }
+
+    function showBanner(html) {
+        const el = $('view-banner');
+        if (!html) {
+            el.classList.add('hidden');
+            return;
+        }
+        el.innerHTML = html;
+        el.classList.remove('hidden');
+    }
+
+    function radiusFor(node) {
+        if (node.focal) return 11;
+        if (node.kind === 'PACKAGE') return Math.min(22, 9 + Math.sqrt(node.typeCount || 1) * 2.2);
+        if (node.kind === 'FILE') return Math.min(18, 8 + Math.sqrt(node.typeCount || 1) * 1.8);
+        if (node.kind === 'DATABASE_TABLE') return 8.5;
+        if (node.kind === 'API_ENDPOINT') return 7.5;
+        if (node.kind === 'METHOD' || node.kind === 'CONSTRUCTOR') return 4.5;
+        if (node.kind === 'INTERFACE' || node.kind === 'ANNOTATION') return 7;
+        if (node.kind === 'CLASS' || node.kind === 'ENUM' || node.kind === 'RECORD') {
+            return Math.min(13, 6.5 + Math.sqrt(node.methodCount || 1) * 1.1);
+        }
+        return 6;
+    }
+
+    function setGraph(nodes, links, options = {}) {
+        state.graphNodes = nodes;
+        state.graphRawLinks = links;
+        const el = $('graph-empty');
+        if (!nodes.length) {
+            renderEmptyGraph(options.emptyText || 'No graph nodes for this view.');
+            showBanner(options.banner || '');
+            return;
+        }
+        el.classList.add('hidden');
+        showBanner(options.banner || '');
+        if (state.simulation) state.simulation.stop();
+
+        const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+        const drawLinks = links
+            .filter((link) => nodeMap.has(String(link.source)) && nodeMap.has(String(link.target)))
+            .map((link) => Object.assign({}, link));
+
+        const nodeSel = nodeGroup.selectAll('g.node')
+            .data(nodes, (d) => d.id)
+            .join((enter) => {
+                const g = enter.append('g').attr('class', 'node');
+                g.append('circle');
+                g.append('text').attr('class', 'node-label');
+                return g;
+            });
+        nodeSel.select('circle')
+            .attr('r', (d) => d.r)
+            .attr('fill', (d) => KIND_COLORS[d.kind] || '#8b97a8')
+            .attr('stroke', '#0b0e13')
+            .attr('stroke-width', 1.4);
+        nodeSel.select('text')
+            .text((d) => truncate(d.name, nodes.length > 160 ? 14 : 22))
+            .attr('x', (d) => d.r + 4)
+            .attr('y', 3);
+        nodeSel.selectAll('title').remove();
+        nodeSel.append('title').text((d) => {
+            const where = d.filePath ? d.filePath + (d.startLine ? ':' + d.startLine : '') : '';
+            return d.name + (d.qualifiedName && d.qualifiedName !== d.name ? '\n' + d.qualifiedName : '') +
+                (where ? '\n' + where : '');
+        });
+        nodeSel.classed('selected', (d) => d.id === state.selectedNodeId);
+        nodeSel.on('click', (event, d) => {
+            if (event.defaultPrevented) return;
+            handleNodeClick(d);
+        });
+        nodeSel.call(d3.drag()
+            .on('start', (event, d) => {
+                if (!event.active) state.simulation.alphaTarget(0.25).restart();
+                d.fx = d.x;
+                d.fy = d.y;
+            })
+            .on('drag', (event, d) => {
+                d.fx = event.x;
+                d.fy = event.y;
+            })
+            .on('end', (event, d) => {
+                if (!event.active) state.simulation.alphaTarget(0);
+                if (!options.pinNodes) {
+                    d.fx = null;
+                    d.fy = null;
+                }
+            }));
+
+        const linkSel = linkGroup.selectAll('line.link')
+            .data(drawLinks, (d) => d.id || (d.source + '|' + d.target + '|' + d.kind))
+            .join('line')
+            .attr('class', 'link')
+            .attr('stroke', (d) => EDGE_COLORS[d.kind] || '#4b5563')
+            .attr('stroke-width', (d) => 0.6 + Math.min(3.2, Math.sqrt(d.weight || 1) * 1.05))
+            .attr('stroke-opacity', (d) => (d.weak ? 0.25 : 0.55));
+        linkSel.selectAll('title').remove();
+        linkSel.append('title').text((d) => {
+            const evidence = d.evidence ? '\n' + d.evidence : '';
+            const where = d.filePath ? '\n' + d.filePath + (d.lineNumber ? ':' + d.lineNumber : '') : '';
+            const resolution = d.resolution ? ' · ' + d.resolution : '';
+            return d.kind + (d.weight ? ' ×' + d.weight : '') + resolution + where + evidence;
+        });
+
+        const charge = nodes.length > 260 ? -55 : -170;
+        const distance = options.linkDistance || (state.view === 'ARCHITECTURE' ? 85 : 70);
+        state.simulation = d3.forceSimulation(nodes)
+            .force('link', d3.forceLink(drawLinks).id((d) => d.id)
+                .distance(distance)
+                .strength(drawLinks.length > 900 ? 0.2 : 0.45))
+            .force('charge', d3.forceManyBody().strength(charge).distanceMax(520))
+            .force('collide', d3.forceCollide().radius((d) => d.r + 4))
+            .force('x', d3.forceX(width() / 2).strength(0.05))
+            .force('y', d3.forceY(height() / 2).strength(0.06))
+            .alphaDecay(0.035);
+        state.simulation.on('tick', () => {
+            linkSel
+                .attr('x1', (d) => d.source.x)
+                .attr('y1', (d) => d.source.y)
+                .attr('x2', (d) => d.target.x)
+                .attr('y2', (d) => d.target.y);
+            nodeSel.attr('transform', (d) => 'translate(' + d.x + ',' + d.y + ')');
+        });
+        if (options.fit !== false) {
+            setTimeout(() => fitGraph(), 750);
+        }
+    }
+
+    function fitGraph() {
+        const nodes = state.graphNodes;
+        if (!nodes.length) return;
+        const xs = nodes.map((n) => n.x).filter(Number.isFinite);
+        const ys = nodes.map((n) => n.y).filter(Number.isFinite);
+        if (!xs.length || !ys.length) return;
+        const minX = Math.min.apply(null, xs);
+        const maxX = Math.max.apply(null, xs);
+        const minY = Math.min.apply(null, ys);
+        const maxY = Math.max.apply(null, ys);
+        const w = width();
+        const h = height();
+        const labelPad = Math.max(60, Math.min(140, Math.max.apply(null,
+            nodes.map((n) => (n.name || '').length)) * 6));
+        const dx = Math.max(80, (maxX + labelPad) - (minX - 20));
+        const dy = Math.max(80, maxY - minY);
+        const scale = Math.min(2, 0.78 * Math.min(w / dx, h / dy));
+        const tx = w / 2 - scale * ((minX - 20) + (maxX + labelPad)) / 2;
+        const ty = h / 2 - scale * (minY + maxY) / 2;
+        svg.transition().duration(380).call(zoom.transform,
+            d3.zoomIdentity.translate(tx, ty).scale(scale));
+    }
+
+    function updateSelectionClass() {
+        if (!nodeGroup) return;
+        nodeGroup.selectAll('g.node').classed('selected', (d) => d.id === state.selectedNodeId);
+    }
+
+    function handleNodeClick(d) {
+        if (state.view === 'FLOW' && state.flowPicker) {
+            safe(renderFlow(d.summary || d));
+            return;
+        }
+        if (d.group) {
+            selectGroup(d.arch);
+            return;
+        }
+        if (d.nodeId) {
+            safe(selectNode(d.nodeId, d.summary));
+        }
+    }
+
+    /* --------------------------------------------------------------- views */
+
+    function syncViewChrome() {
+        document.querySelectorAll('#view-tabs button').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.view === state.view);
+        });
+        $('group-select').style.display = state.view === 'ARCHITECTURE' ? '' : 'none';
+        $('depth-select').style.display =
+            (state.view === 'CALLS' || state.view === 'IMPACT' || state.view === 'FLOW') ? '' : 'none';
+    }
+
+    function setView(view) {
+        state.view = view;
+        syncViewChrome();
+        return renderView(true);
+    }
+
+    async function renderView(fit) {
+        if (!state.repo || state.repo.status !== 'READY') {
+            renderEmptyGraph('Repository graph is not ready.');
+            return;
+        }
+        if (state.view === 'ARCHITECTURE') return renderArchitecture(fit);
+        if (state.view === 'CALLS') return renderTraversal('CALLS');
+        if (state.view === 'IMPACT') return renderTraversal('IMPACT');
+        if (state.view === 'FLOW') {
+            if (state.flowRoot) return renderFlow(state.flowRoot);
+            return renderFlowPicker();
+        }
+        return null;
+    }
+
+    async function renderArchitecture(fit) {
+        let arch;
+        try {
+            arch = await request(repoPath('/graph/architecture?groupBy=' + state.groupBy));
+        } catch (error) {
+            renderEmptyGraph(error.message);
+            return;
+        }
+        state.arch = arch;
+        if (arch.nodeCount === 0) {
+            renderEmptyGraph('This repository produced no architecture nodes. Check that it contains Java sources.');
+            return;
+        }
+        const nodes = arch.nodes.map((node) => ({
+            id: node.id,
+            nodeId: node.nodeId,
+            kind: node.kind,
+            name: node.name,
+            qualifiedName: node.qualifiedName,
+            filePath: node.filePath,
+            startLine: node.startLine,
+            typeCount: node.typeCount,
+            methodCount: node.methodCount,
+            testCount: node.testCount,
+            arch: node,
+            group: !node.nodeId,
+            r: 0
+        }));
+        nodes.forEach((node) => { node.r = radiusFor(node); });
+
+        let edges = arch.edges.map((edge) => ({
+            id: edge.sourceId + '|' + edge.targetId + '|' + edge.kind,
+            source: edge.sourceId,
+            target: edge.targetId,
+            kind: edge.kind,
+            weight: edge.weight,
+            filePath: edge.filePath,
+            lineNumber: edge.lineNumber,
+            evidence: edge.evidence
+        }));
+
+        let note = '';
+        if (nodes.length > 650) {
+            const degree = new Map();
+            const bump = (id) => degree.set(id, (degree.get(id) || 0) + 1);
+            edges.forEach((edge) => { bump(edge.source); bump(edge.target); });
+            nodes.sort((a, b) => (degree.get(b.id) || 0) - (degree.get(a.id) || 0) || a.name.localeCompare(b.name));
+            const kept = nodes.slice(0, 650);
+            const keptIds = new Set(kept.map((node) => node.id));
+            edges = edges.filter((edge) => keptIds.has(edge.source) && keptIds.has(edge.target));
+            nodes.length = 0;
+            nodes.push.apply(nodes, kept);
+            note = ' · showing the 650 highest-degree nodes of ' + arch.nodeCount;
+            edges.forEach((edge) => { edge.weak = true; });
+        }
+
+        const label = state.groupBy === 'TYPE'
+            ? 'type architecture'
+            : state.groupBy === 'PACKAGE' ? 'package architecture' : 'file architecture';
+        setGraph(nodes, edges, {
+            fit: fit !== false,
+            banner: '<strong>' + esc(label) + '</strong> · ' + arch.nodeCount + ' nodes · ' +
+                arch.edgeCount + ' edges' + esc(note)
+        });
+    }
+
+    async function nodeSummary(nodeId) {
+        if (state.nodeCache.has(nodeId)) return state.nodeCache.get(nodeId);
+        if (state.detailCache.has(nodeId)) {
+            const node = state.detailCache.get(nodeId).node;
+            state.nodeCache.set(nodeId, node);
+            return node;
+        }
+        const detail = await request(repoPath('/graph/nodes/' + nodeId));
+        state.detailCache.set(nodeId, detail);
+        state.nodeCache.set(nodeId, detail.node);
+        return detail.node;
+    }
+
+    async function renderTraversal(mode) {
+        const nodeId = state.selectedNodeId;
+        if (!nodeId) {
+            renderEmptyGraph('Select a class or method node first (search on the left or click the architecture graph).');
+            showBanner('<strong>' + (mode === 'CALLS' ? 'Call graph' : 'Impact') +
+                '</strong> · waiting for a selected node');
+            return;
+        }
+        const depth = Number($('depth-select').value);
+        const base = '/graph/nodes/' + nodeId + '/';
+        try {
+            const root = await nodeSummary(nodeId);
+            if (mode === 'CALLS') {
+                const result = await request(repoPath(base + 'callers?depth=' + depth));
+                buildTraversalGraph(root, result, 'Callers of <strong>' + esc(root.name) + '</strong> · ' +
+                    Math.max(0, depth) + ' hops · ' + result.nodes.length + ' callers · ' + result.edges.length + ' CALLS edges');
+            } else {
+                const [result, tests] = await Promise.all([
+                    request(repoPath(base + 'impact?depth=' + depth)),
+                    request(repoPath(base + 'affected-tests?depth=' + depth))
+                ]);
+                state.affected = { nodeId, tests: tests.tests || [], count: tests.count || 0 };
+                buildTraversalGraph(root, result, 'Impact of <strong>' + esc(root.name) + '</strong> · ' +
+                    result.nodes.length + ' impacted nodes · ' + tests.count + ' affected test methods');
+                const detail = state.detailCache.get(nodeId);
+                if (detail && state.tab === 'inspector') showInspectorHtml(renderNodeHtml(detail));
+            }
+        } catch (error) {
+            renderEmptyGraph(error.message);
+        }
+    }
+
+    function buildTraversalGraph(root, result, banner) {
+        const nodes = [];
+        const seen = new Set();
+        const push = (summary, extra) => {
+            if (!summary || seen.has(summary.id)) return;
+            seen.add(summary.id);
+            nodes.push(Object.assign({
+                id: summary.id,
+                nodeId: summary.id,
+                kind: summary.kind,
+                name: summary.name,
+                qualifiedName: summary.qualifiedName,
+                filePath: summary.filePath,
+                summary
+            }, extra || {}));
+        };
+        push(root, { focal: true });
+        (result.nodes || []).forEach((entry) => push(entry.node, { depth: entry.depth }));
+        nodes.forEach((node) => { node.r = radiusFor(node); });
+        const links = (result.edges || []).map((edge) => ({
+            id: edge.id,
+            source: edge.sourceNodeId,
+            target: edge.targetNodeId,
+            kind: edge.kind,
+            resolution: edge.resolution,
+            filePath: edge.filePath,
+            lineNumber: edge.lineNumber,
+            evidence: edge.evidence
+        }));
+        setGraph(nodes, links, { fit: true, banner });
+    }
+
+    async function renderFlowPicker() {
+        try {
+            const page = await request(repoPath('/graph/nodes?kind=API_ENDPOINT&size=200'));
+            const items = page.content || [];
+            state.flowPicker = true;
+            state.flowRoot = null;
+            if (!items.length) {
+                renderEmptyGraph('No API_ENDPOINT nodes were found. Spring @RequestMapping handlers are required.');
+                showBanner('<strong>API flow</strong> · no endpoints detected');
+                return;
+            }
+            const nodes = items.map((item) => ({
+                id: item.id,
+                nodeId: item.id,
+                kind: 'API_ENDPOINT',
+                name: (item.httpMethod || '') + ' ' + (item.route || item.name),
+                summary: item
+            }));
+            nodes.forEach((node) => {
+                node.r = radiusFor(node) + 1.5;
+            });
+            setGraph(nodes, [], {
+                fit: true,
+                banner: '<strong>API flow</strong> · select an endpoint to trace Controller → Service → Repository → Entity'
+            });
+        } catch (error) {
+            renderEmptyGraph(error.message);
+        }
+    }
+
+    async function renderFlow(root) {
+        state.flowPicker = false;
+        const depth = Number($('depth-select').value);
+        try {
+            const result = await request(repoPath('/graph/api-flows/' + root.id + '?depth=' + depth));
+            state.flowResult = result;
+            const nodes = [];
+            const seen = new Set();
+            const push = (summary, extra) => {
+                if (!summary || seen.has(summary.id)) return;
+                seen.add(summary.id);
+                nodes.push(Object.assign({
+                    id: summary.id,
+                    nodeId: summary.id,
+                    kind: summary.kind,
+                    name: summary.name,
+                    qualifiedName: summary.qualifiedName,
+                    filePath: summary.filePath,
+                    summary
+                }, extra || {}));
+            };
+            push(root, { focal: true });
+            (result.nodes || []).forEach((entry) => push(entry.node, { depth: entry.depth }));
+            nodes.forEach((node) => { node.r = radiusFor(node); });
+            const links = (result.edges || []).map((edge) => ({
+                id: edge.id,
+                source: edge.sourceNodeId,
+                target: edge.targetNodeId,
+                kind: edge.kind,
+                resolution: edge.resolution,
+                filePath: edge.filePath,
+                lineNumber: edge.lineNumber,
+                evidence: edge.evidence
+            }));
+            const resolutions = new Map();
+            links.forEach((link) => {
+                const key = link.resolution || 'UNSPECIFIED';
+                resolutions.set(key, (resolutions.get(key) || 0) + 1);
+            });
+            const breakdown = Array.from(resolutions.entries())
+                .map(([key, count]) => esc(key) + ' ' + count).join(' · ');
+            setGraph(nodes, links, {
+                fit: true,
+                banner: '<strong>' + esc(root.name) + '</strong> · ' + result.nodes.length +
+                    ' downstream nodes · ' + result.edges.length + ' edges · ' + breakdown
+            });
+            state.view = 'FLOW';
+            syncViewChrome();
+            renderFlowPanel(root, result);
+        } catch (error) {
+            renderEmptyGraph(error.message);
+        }
+    }
+
+    async function showCycles() {
+        try {
+            const cycles = await request(repoPath('/graph/cycles'));
+            state.cycles = cycles;
+            updateStats(state.summary, cycles);
+            if (!cycles.count) {
+                toast('No circular dependencies across type edges.', true);
+                renderCyclesPanel(cycles);
+                setTab('inspector');
+                return;
+            }
+            const nodes = [];
+            const seen = new Set();
+            cycles.cycles.forEach((cycle) => {
+                cycle.nodes.forEach((summary) => {
+                    if (seen.has(summary.id)) return;
+                    seen.add(summary.id);
+                    nodes.push({
+                        id: summary.id,
+                        nodeId: summary.id,
+                        kind: summary.kind,
+                        name: summary.name,
+                        qualifiedName: summary.qualifiedName,
+                        filePath: summary.filePath,
+                        summary,
+                        r: radiusFor({ kind: summary.kind }) + 1
+                    });
+                });
+            });
+            renderCyclesPanel(cycles);
+            setTab('inspector');
+            setGraph(nodes, [], {
+                fit: true,
+                banner: '<strong>' + cycles.count + ' circular components</strong> · ' + nodes.length +
+                    ' types · edges omitted from the canvas; the component topology is listed in the inspector'
+            });
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    async function tracePaths() {
+        const from = state.selectedNodeId;
+        const to = state.pathTarget;
+        if (!from || !to || from === to) {
+            toast('Select a node and a different path target first.');
+            return;
+        }
+        try {
+            const result = await request(repoPath('/graph/nodes/' + from +
+                '/paths?targetNodeId=' + to + '&maxLength=6'));
+            state.pathsResult = result;
+            if (!result.pathCount) {
+                toast('No path found within 6 edges in either direction.');
+                setTab('inspector');
+                showInspectorHtml(renderNodeHtml(state.detailCache.get(from),
+                    '<div class="edge-item">No dependency path found between the selected nodes.</div>'));
+                return;
+            }
+            const nodes = [];
+            const seen = new Set();
+            const links = [];
+            const linkSeen = new Set();
+            result.paths.forEach((path) => {
+                path.nodes.forEach((summary) => {
+                    if (seen.has(summary.id)) return;
+                    seen.add(summary.id);
+                    nodes.push({
+                        id: summary.id, nodeId: summary.id, kind: summary.kind, name: summary.name,
+                        qualifiedName: summary.qualifiedName, filePath: summary.filePath,
+                        summary, r: radiusFor({ kind: summary.kind }) + 0.5
+                    });
+                });
+                path.edges.forEach((edge) => {
+                    if (linkSeen.has(edge.id)) return;
+                    linkSeen.add(edge.id);
+                    links.push({
+                        id: edge.id,
+                        source: edge.sourceNodeId,
+                        target: edge.targetNodeId,
+                        kind: edge.kind,
+                        resolution: edge.resolution,
+                        filePath: edge.filePath,
+                        lineNumber: edge.lineNumber,
+                        evidence: edge.evidence
+                    });
+                });
+            });
+            setGraph(nodes, links, {
+                fit: true,
+                banner: '<strong>' + result.pathCount + ' shortest paths</strong> · ' +
+                    esc(result.direction.toLowerCase()) + ' direction · max 6 edges'
+            });
+            setTab('inspector');
+            const pathsHtml = result.paths.map((path, index) => {
+                const hops = path.nodes.map((node) =>
+                    '<span class="hop" data-node="' + esc(node.id) + '">' + esc(node.name) + '</span>'
+                ).join('<span class="arrow">→</span>');
+                const evidence = path.edges.map((edge) =>
+                    '<div class="mono">' + esc(edge.kind) + ' · ' + esc(edge.filePath) + ':' +
+                    edge.lineNumber + '</div>'
+                ).join('');
+                return '<div class="path-result"><div>#' + (index + 1) + ' ' + hops + '</div>' + evidence + '</div>';
+            }).join('');
+            showInspectorHtml('<div class="panel-head">' + kindBadge('PATH') +
+                '<h2>Dependency paths</h2><div class="qname">' + esc(result.direction) +
+                ' direction</div></div><section class="section">' + pathsHtml + '</section>');
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    function renderFlowPanel(root, result) {
+        const byDepth = new Map();
+        (result.nodes || []).forEach((entry) => {
+            const list = byDepth.get(entry.depth) || [];
+            list.push(entry.node);
+            byDepth.set(entry.depth, list);
+        });
+        const resolutionCounts = new Map();
+        (result.edges || []).forEach((edge) => {
+            const key = edge.resolution || 'UNSPECIFIED';
+            resolutionCounts.set(key, (resolutionCounts.get(key) || 0) + 1);
+        });
+        const chips = Array.from(resolutionCounts.entries())
+            .map(([key, count]) => '<span class="chip ' +
+                (key === 'RESOLVED' || key === 'ANNOTATION' ? 'good' : key === 'UNRESOLVED' ? 'bad' : 'warn') +
+                '">' + esc(key) + ': ' + count + '</span>').join('');
+        const depthBlocks = Array.from(byDepth.keys()).sort((a, b) => a - b).map((depth) => {
+            const items = byDepth.get(depth).map((node) =>
+                '<div class="traversal-item" data-node="' + esc(node.id) + '"><span class="name">' +
+                kindBadge(node.kind) + ' ' + esc(node.name) + '</span><span class="depth">d' + depth + '</span></div>'
+            ).join('');
+            return '<div class="section"><div class="section-title">Depth ' + depth + '</div>' + items + '</div>';
+        }).join('');
+        const edgeBlocks = (result.edges || []).slice(0, 60).map((edge) =>
+            '<div class="edge-item" data-node="' + esc(edge.targetNodeId) + '" style="--ec:' +
+            (EDGE_COLORS[edge.kind] || '#4b5563') + '"><div class="row">' + kindBadge(edge.kind) +
+            '<span class="target">' + esc(edge.targetNodeName || edge.targetLabel) + '</span>' +
+            (edge.resolution ? '<span class="chip">' + esc(edge.resolution) + '</span>' : '') +
+            '</div><div class="meta">' + esc(edge.filePath) + ':' + edge.lineNumber + '</div>' +
+            (edge.evidence ? '<div class="evidence">' + esc(edge.evidence) + '</div>' : '') + '</div>'
+        ).join('');
+        const allEdges = (result.edges || []).length;
+        showInspectorHtml(
+            '<div class="panel-head">' + kindBadge('API_ENDPOINT') + '<h2>' + esc(root.name) + '</h2>' +
+            '<div class="fileline">' + esc(root.filePath || '') + (root.startLine ? ':' + root.startLine : '') + '</div></div>' +
+            '<div class="action-row"><button data-act="flow-picker">Choose another endpoint</button></div>' +
+            '<section class="section"><div class="section-title">Resolution</div><div class="chip-list">' +
+            (chips || '<span class="muted">No edges</span>') + '</div>' +
+            '<p class="muted" style="font-size:10.5px;margin:6px 0 0">ANNOTATION/CONVENTION edges come from Spring annotations or naming conventions; UNRESOLVED endpoints are omitted, never guessed.</p></section>' +
+            depthBlocks +
+            '<section class="section"><div class="section-title">Edges (' + allEdges + ')</div>' +
+            (allEdges > 60 ? '<p class="muted" style="font-size:10px">Showing first 60 of ' + allEdges + '</p>' : '') +
+            edgeBlocks + '</section>'
+        );
+    }
+
+    /* ----------------------------------------------------------- inspector */
+
+    function showInspectorHtml(html) {
+        state.inspectorHtml = html;
+        if (state.tab === 'inspector') $('inspector-body').innerHTML = html;
+    }
+
+    function setTab(tab) {
+        state.tab = tab;
+        $('tab-inspector').classList.toggle('active', tab === 'inspector');
+        $('tab-scenario').classList.toggle('active', tab === 'scenario');
+        $('tab-report').classList.toggle('active', tab === 'report');
+        const body = $('inspector-body');
+        if (tab === 'inspector') {
+            body.innerHTML = state.inspectorHtml || '<div class="empty-panel"><h3>No node selected</h3></div>';
+        } else if (tab === 'scenario') {
+            renderScenarioPanel();
+        } else if (tab === 'report') {
+            renderReportPanel();
+        }
+    }
+
+    async function selectNode(nodeId, summary) {
+        state.selectedNodeId = nodeId;
+        state.selectedGroupId = null;
+        if (summary) state.nodeCache.set(nodeId, summary);
+        updateSelectionClass();
+        try {
+            let detail = state.detailCache.get(nodeId);
+            if (!detail) {
+                detail = await request(repoPath('/graph/nodes/' + nodeId));
+                state.detailCache.set(nodeId, detail);
+            }
+            state.nodeCache.set(nodeId, detail.node);
+            setTab('inspector');
+            showInspectorHtml(renderNodeHtml(detail));
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    function selectGroup(archNode) {
+        state.selectedGroupId = archNode.id;
+        state.selectedNodeId = archNode.id;
+        updateSelectionClass();
+        setTab('inspector');
+        showInspectorHtml(renderGroupHtml(archNode));
+    }
+
+    function renderGroupHtml(group) {
+        const arch = state.arch;
+        const nameOf = new Map((arch ? arch.nodes : []).map((node) => [node.id, node]));
+        const edges = (arch ? arch.edges : []).filter((edge) =>
+            edge.sourceId === group.id || edge.targetId === group.id);
+        const rows = edges.slice(0, 80).map((edge) => {
+            const outgoing = edge.sourceId === group.id;
+            const other = nameOf.get(outgoing ? edge.targetId : edge.sourceId);
+            const otherName = other ? other.name : (outgoing ? edge.targetId : edge.sourceId);
+            return '<div class="edge-item" data-node="' + (other && other.nodeId ? esc(other.nodeId) : '') +
+                '" style="--ec:' + (EDGE_COLORS[edge.kind] || '#4b5563') + '"><div class="row">' +
+                kindBadge(edge.kind) + '<span class="target">' + (outgoing ? '→ ' : '← ') +
+                esc(otherName) + '</span><span class="chip">×' + edge.weight + '</span></div>' +
+                '<div class="meta">' + esc(edge.filePath || '') + (edge.lineNumber ? ':' + edge.lineNumber : '') +
+                '</div>' + (edge.evidence ? '<div class="evidence">' + esc(edge.evidence) + '</div>' : '') + '</div>';
+        }).join('');
+        return '<div class="panel-head">' + kindBadge(group.kind) + '<h2>' + esc(group.name) + '</h2>' +
+            '<div class="qname">' + esc(group.qualifiedName || '') + '</div>' +
+            '<div class="fileline">' + esc(group.filePath || '') + '</div></div>' +
+            '<div class="chip-list"><span class="chip">' + group.typeCount + ' types</span>' +
+            '<span class="chip">' + group.methodCount + ' methods</span>' +
+            '<span class="chip">' + group.testCount + ' test methods</span></div>' +
+            '<section class="section"><div class="section-title">Cross-group edges (' + edges.length + ')</div>' +
+            (rows || '<div class="result-empty">No cross-group dependencies stored for this node.</div>') +
+            (edges.length > 80 ? '<p class="muted" style="font-size:10px">Showing first 80.</p>' : '') +
+            '</section>';
+    }
+
+    function renderNodeHtml(detail, extraSection = '') {
+        if (!detail) {
+            return '<div class="empty-panel"><h3>Node unavailable</h3><p>The node could not be loaded.</p></div>';
+        }
+        const node = detail.node;
+        const isApi = node.kind === 'API_ENDPOINT';
+        const annotations = node.annotations
+            ? node.annotations.split(',').map((name) => name.trim()).filter(Boolean)
+            : [];
+        const outgoing = detail.outgoing || [];
+        const incoming = detail.incoming || [];
+        const canPath = state.pathTarget && state.pathTarget !== node.id;
+        const isTest = node.test ? '<span class="chip good">test method</span>' : '';
+        const actions =
+            '<div class="action-row">' +
+            '<button data-act="callers">Trace callers</button>' +
+            '<button data-act="impact">Impact</button>' +
+            '<button data-act="flow"' + (isApi ? '' : ' disabled title="Select an API_ENDPOINT node"') + '>Request flow</button>' +
+            '<button data-act="tests"' + (node.kind === 'METHOD' ? '' : ' disabled') + '>Affected tests</button>' +
+            '<button data-act="target">Set path target</button>' +
+            (canPath ? '<button data-act="paths">Trace paths →</button>' : '') +
+            '<button data-act="link" data-node-id="' + esc(node.id) + '">Link to scenario</button>' +
+            '</div>';
+        const source = detail.sourceExcerpt
+            ? '<section class="section"><div class="section-title">Source · lines ' + node.startLine + '–' +
+              node.endLine + (detail.sourceTruncated ? ' (truncated)' : '') + '</div>' +
+              '<pre class="source">' + esc(detail.sourceExcerpt) + '</pre></section>'
+            : '<section class="section"><div class="result-empty">No source excerpt stored for this node.</div></section>';
+
+        const edgeSection = (title, edges, dir) => {
+            const rows = edges.slice(0, 60).map((edge) => edgeHtml(edge, dir)).join('');
+            return '<div class="section"><div class="section-title">' + title + ' (' + edges.length + ')</div>' +
+                (rows || '<div class="result-empty">None stored.</div>') +
+                (edges.length > 60 ? '<p class="muted" style="font-size:10px">Showing first 60.</p>' : '') +
+                '</div>';
+        };
+
+        let affected = '';
+        if (state.affected && state.affected.nodeId === node.id) {
+            const rows = state.affected.tests.slice(0, 40).map((test) =>
+                '<div class="traversal-item" data-node="' + esc(test.test.id) + '"><span class="name">' +
+                esc(test.test.name) + '</span><span class="depth">d' + test.depth + '</span></div>').join('');
+            affected = '<section class="section"><div class="section-title">Affected test methods (' +
+                state.affected.count + ')</div>' +
+                (rows || '<div class="result-empty">No test methods reach this node.</div>') + '</section>';
+        }
+
+        return '<div class="panel-head">' + kindBadge(node.kind) + isTest +
+            '<h2>' + esc(node.name) + '</h2>' +
+            '<div class="qname">' + esc(node.qualifiedName || '') + '</div>' +
+            '<div class="fileline">' + esc(node.filePath || '') + ':' + node.startLine + '–' + node.endLine + '</div>' +
+            '</div>' +
+            (annotations.length ? '<div class="annotation-row">' +
+                annotations.map((name) => '<span class="annotation">@' + esc(name) + '</span>').join('') +
+                '</div>' : '') +
+            (node.signature ? '<div class="mono" style="font-size:10px;color:#8b97a8;margin-bottom:6px;word-break:break-all">' +
+                esc(node.signature) + '</div>' : '') +
+            (node.httpMethod || node.route ? '<div class="chip-list"><span class="chip warn">' +
+                esc(node.httpMethod || '') + ' ' + esc(node.route || '') + '</span></div>' : '') +
+            (node.tableName ? '<div class="chip-list"><span class="chip">table ' + esc(node.tableName) + '</span></div>' : '') +
+            actions +
+            extraSection +
+            source +
+            edgeSection('Outgoing dependencies', outgoing, 'out') +
+            edgeSection('Incoming dependencies', incoming, 'in') +
+            affected;
+    }
+
+    function edgeHtml(edge, dir) {
+        const outgoing = dir === 'out';
+        const targetId = outgoing ? edge.targetNodeId : edge.sourceNodeId;
+        const label = outgoing ? (edge.targetNodeName || edge.targetLabel || 'unresolved') : edge.sourceNodeName;
+        const color = EDGE_COLORS[edge.kind] || '#4b5563';
+        const resolution = edge.resolution
+            ? '<span class="chip ' + (edge.resolution === 'RESOLVED' ? 'good' :
+                edge.resolution === 'UNRESOLVED' ? 'bad' : 'warn') + '">' + esc(edge.resolution) + '</span>'
+            : '';
+        return '<div class="edge-item" data-node="' + (targetId ? esc(targetId) : '') + '" style="--ec:' + color + '">' +
+            '<div class="row">' + kindBadge(edge.kind) + '<span class="target">' +
+            (outgoing ? '→ ' : '← ') + esc(label) + '</span>' + resolution + '</div>' +
+            '<div class="meta">' + esc(edge.filePath || '') + ':' + edge.lineNumber + '</div>' +
+            (edge.evidence ? '<div class="evidence">' + esc(edge.evidence) + '</div>' : '') + '</div>';
+    }
+
+    function renderCyclesPanel(cycles) {
+        if (!cycles || !cycles.cycles.length) {
+            showInspectorHtml('<div class="empty-panel"><h3>No circular dependencies</h3>' +
+                '<p>No strongly connected component was found across stored DEPENDS_ON, EXTENDS and IMPLEMENTS type edges.</p></div>');
+            return;
+        }
+        const blocks = cycles.cycles.map((cycle, index) => {
+            const nodes = cycle.nodes.map((node) =>
+                '<div class="traversal-item" data-node="' + esc(node.id) + '"><span class="name">' +
+                kindBadge(node.kind) + ' ' + esc(node.name) + '</span><span class="depth">' +
+                esc(node.filePath ? node.filePath.split('/').pop() : '') + ':' + node.startLine + '</span></div>'
+            ).join('');
+            const kinds = cycle.edgeKinds.map((kind) => '<span class="chip">' + esc(kind) + '</span>').join('');
+            return '<div class="section"><div class="section-title">Component ' + (index + 1) + ' · ' +
+                cycle.nodeCount + ' types · ' + cycle.edgeCount + ' edges</div>' +
+                '<div class="chip-list">' + kinds + '</div>' + nodes + '</div>';
+        }).join('');
+        showInspectorHtml('<div class="panel-head">' + kindBadge('CYCLE') + '<h2>' + cycles.count +
+            ' circular components</h2><div class="fileline">Computed with Tarjan SCC over stored type edges</div></div>' +
+            blocks);
+    }
+
+    function renderScenarioPanel() {
+        const body = $('inspector-body');
+        if (!state.repo || state.repo.status !== 'READY') {
+            body.innerHTML = '<div class="empty-panel"><h3>Scenarios unavailable</h3>' +
+                '<p>A READY repository is required before behaviour scenarios can be captured.</p></div>';
+            return;
+        }
+        if (!state.scenario) {
+            const items = state.scenarios.map((scenario) =>
+                '<div class="result-item" data-scenario="' + esc(scenario.id) + '"><div class="row">' +
+                '<span class="name">' + esc(scenario.name) + '</span>' + kindBadge(scenario.type) + '</div>' +
+                '<div class="meta">' + esc(scenario.status) + ' · ' + scenario.captureCount + ' captures · ' +
+                scenario.linkedNodeCount + ' links · ' + scenario.testEvidenceCount + ' tests</div></div>'
+            ).join('');
+            body.innerHTML = '<div class="empty-panel"><h3>Behaviour capture</h3>' +
+                '<p>Create a scenario in the left panel, then record its API exchanges, tests and invariants and link it to graph nodes.</p></div>' +
+                (items ? '<div class="section"><div class="section-title">Scenarios</div>' + items + '</div>' : '');
+            bindScenarioCards();
+            return;
+        }
+        const detail = state.scenario;
+        const s = detail.scenario;
+        const linkTarget = state.selectedNodeId && !state.selectedGroupId
+            ? state.nodeCache.get(state.selectedNodeId) : null;
+        const linkEvidence = linkTarget
+            ? linkTarget.filePath + (linkTarget.startLine ? ':' + linkTarget.startLine + '-' + linkTarget.endLine : '')
+            : '';
+        const captures = detail.captures.map((capture) => {
+            const status = capture.responseStatus ? ' · ' + capture.responseStatus : '';
+            return '<div class="capture-item"><div class="row">' + kindBadge(capture.kind) +
+                '<span class="chip ' + (OUTCOME_CLASS[capture.outcome] || '') + '">' + esc(capture.outcome) + '</span>' +
+                '<span class="meta">' + esc(capture.source) + status + (capture.durationMs != null ? ' · ' + capture.durationMs + 'ms' : '') + '</span></div>' +
+                '<div class="meta">' + esc((capture.httpMethod || '') + ' ' + (capture.path || '')) + '</div>' +
+                (capture.notes ? '<div class="meta">' + esc(capture.notes) + '</div>' : '') +
+                (capture.responseBody ? '<pre class="source">' + esc(truncate(capture.responseBody, 400)) + '</pre>' : '') +
+                '<div class="meta">' + esc(fmtDate(capture.observedAt)) + '</div></div>';
+        }).join('');
+        const tests = detail.testEvidence.map((test) =>
+            '<div class="capture-item"><div class="row"><span class="name">' + esc(test.testName) + '</span>' +
+            '<span class="chip ' + (OUTCOME_CLASS[test.status] || '') + '">' + esc(test.status) + '</span></div>' +
+            '<div class="meta">' + esc(test.source) + (test.suite ? ' · ' + esc(test.suite) : '') +
+            (test.durationMs != null ? ' · ' + test.durationMs + 'ms' : '') +
+            (test.testNodeName ? ' · ' + esc(test.testNodeName) : '') + '</div>' +
+            (test.evidenceUrl ? '<div class="meta">' + esc(test.evidenceUrl) + '</div>' : '') + '</div>'
+        ).join('');
+        const invariants = detail.invariants.map((invariant) =>
+            '<div class="capture-item"><div class="row"><span class="name">' + esc(invariant.name) + '</span>' +
+            '<span class="chip ' + (invariant.severity === 'CRITICAL' || invariant.severity === 'HIGH' ? 'bad' : 'warn') + '">' +
+            esc(invariant.severity) + '</span></div><div class="meta">' + esc(invariant.statement) + '</div>' +
+            '<div class="meta">' + esc(invariant.verificationStatus) + '</div></div>'
+        ).join('');
+        const links = detail.links.map((link) =>
+            '<div class="capture-item"><div class="row"><span class="name hop" data-node="' + esc(link.nodeId) + '">' +
+            esc(link.nodeName) + '</span><span class="chip">' + esc(link.relation) + '</span></div>' +
+            '<div class="meta">' + esc(link.filePath || '') + (link.startLine ? ':' + link.startLine : '') + '</div>' +
+            (link.evidence ? '<div class="meta">' + esc(link.evidence) + '</div>' : '') + '</div>'
+        ).join('');
+
+        body.innerHTML =
+            '<div class="panel-head">' + kindBadge(s.type) +
+            '<h2>' + esc(s.name) + '</h2>' +
+            '<div class="qname">' + esc(s.status) + (s.entryNodeName ? ' · entry: ' + esc(s.entryNodeName) : ' · no entry node') + '</div>' +
+            (s.description ? '<div class="fileline">' + esc(s.description) + '</div>' : '') + '</div>' +
+            '<div class="action-row"><button data-act="refresh-scenario">Refresh</button>' +
+            '<button data-act="delete-scenario">Delete scenario</button>' +
+            '<button data-act="back-scenarios">All scenarios</button></div>' +
+
+            '<section class="section"><div class="section-title">Link graph node</div>' +
+            '<div class="form-grid">' +
+            '<label>Relation<select id="link-relation" class="control">' +
+            '<option value="ENTRY_POINT">Entry point</option><option value="EXERCISES">Exercises</option>' +
+            '<option value="VERIFIES">Verifies</option><option value="IMPACTS">Impacts</option></select></label>' +
+            '<label>Selected node<input id="link-node" class="control" readonly value="' +
+            esc(linkTarget ? linkTarget.name : 'none selected') + '"></label>' +
+            '<label class="wide">Evidence<input id="link-evidence" class="control" maxlength="1000" value="' +
+            esc(linkEvidence) + '"></label></div>' +
+            '<div class="form-actions"><button class="primary small" id="link-submit"' +
+            (linkTarget ? '' : ' disabled') + '>Link selected node</button></div>' +
+            (links || '<div class="result-empty">No graph links yet.</div>') + '</section>' +
+
+            '<section class="section"><div class="section-title">Captures (' + detail.captures.length + ')</div>' +
+            '<div class="form-grid">' +
+            '<label>Kind<select id="cap-kind" class="control"><option>API_EXCHANGE</option><option>EVENT</option><option>TEST_OBSERVATION</option></select></label>' +
+            '<label>Source<select id="cap-source" class="control"><option>MANUAL_RECORDING</option><option>IMPORTED</option><option>AUTOMATED_TEST</option></select></label>' +
+            '<label>HTTP method<input id="cap-method" class="control" value="GET" maxlength="16"></label>' +
+            '<label>Path<input id="cap-path" class="control" value="/api/v1/" maxlength="512"></label>' +
+            '<label>Status<input id="cap-status" class="control" type="number" min="100" max="599" value="200"></label>' +
+            '<label>Duration ms<input id="cap-duration" class="control" type="number" min="0" value="42"></label>' +
+            '<label>Outcome<select id="cap-outcome" class="control"><option>PASSED</option><option>FAILED</option>' +
+            '<option>ERROR</option><option>SKIPPED</option><option>UNKNOWN</option></select></label>' +
+            '<label class="wide">Notes<textarea id="cap-notes" class="control" maxlength="2000"></textarea></label></div>' +
+            '<div class="form-actions"><button class="primary small" id="cap-submit">Record capture</button></div>' +
+            (captures || '<div class="result-empty">No captures recorded.</div>') + '</section>' +
+
+            '<section class="section"><div class="section-title">Business invariants (' + detail.invariants.length + ')</div>' +
+            '<div class="form-grid">' +
+            '<label>Name<input id="inv-name" class="control" maxlength="200"></label>' +
+            '<label>Severity<select id="inv-severity" class="control"><option>MEDIUM</option><option>LOW</option>' +
+            '<option>HIGH</option><option>CRITICAL</option></select></label>' +
+            '<label class="wide">Statement<textarea id="inv-statement" class="control" maxlength="2000"></textarea></label></div>' +
+            '<div class="form-actions"><button class="primary small" id="inv-submit">Add invariant</button></div>' +
+            (invariants || '<div class="result-empty">No invariants recorded.</div>') + '</section>' +
+
+            '<section class="section"><div class="section-title">Test evidence (' + detail.testEvidence.length + ')</div>' +
+            '<div class="form-grid">' +
+            '<label>Test name<input id="test-name" class="control" maxlength="512"></label>' +
+            '<label>Status<select id="test-status" class="control"><option>PASSED</option><option>FAILED</option>' +
+            '<option>ERROR</option><option>SKIPPED</option></select></label>' +
+            '<label>Duration ms<input id="test-duration" class="control" type="number" min="0"></label>' +
+            '<label>Source<select id="test-source" class="control"><option>AUTOMATED_TEST</option>' +
+            '<option>MANUAL_RECORDING</option><option>IMPORTED</option></select></label>' +
+            '<label class="wide">Evidence URL<input id="test-url" class="control" maxlength="1000"></label></div>' +
+            '<div class="form-actions"><button class="primary small" id="test-submit">Record test result</button></div>' +
+            (tests || '<div class="result-empty">No test evidence recorded.</div>') + '</section>';
+
+        bindScenarioPanel();
+    }
+
+    function bindScenarioCards() {
+        $('inspector-body').querySelectorAll('[data-scenario]').forEach((item) => {
+            item.addEventListener('click', () => safe(openScenario(item.dataset.scenario)));
+        });
+    }
+
+    function bindScenarioPanel() {
+        const body = $('inspector-body');
+        const sid = state.scenario.scenario.id;
+        const on = (id, event, handler) => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener(event, handler);
+        };
+        on('link-submit', 'click', () => {
+            const nodeId = state.selectedNodeId;
+            if (!nodeId || state.selectedGroupId) {
+                toast('Select a class, method or endpoint node first.');
+                return;
+            }
+            safe(request(repoPath('/scenarios/' + sid + '/links'), {
+                method: 'POST',
+                json: {
+                    nodeId,
+                    relation: $('link-relation').value,
+                    evidence: $('link-evidence').value.trim() || null
+                }
+            }).then((detail) => {
+                state.scenario = detail;
+                refreshScenarioSummary(detail.scenario);
+                renderScenarioPanel();
+                toast('Node linked to scenario.', true);
+            }));
+        });
+        on('cap-submit', 'click', () => {
+            const kind = $('cap-kind').value;
+            const method = $('cap-method').value.trim();
+            const path = $('cap-path').value.trim();
+            const statusRaw = $('cap-status').value.trim();
+            const durationRaw = $('cap-duration').value.trim();
+            const bodyOut = {
+                kind,
+                source: $('cap-source').value,
+                outcome: $('cap-outcome').value,
+                httpMethod: kind === 'API_EXCHANGE' ? method || null : null,
+                path: path || null,
+                responseStatus: statusRaw ? Number(statusRaw) : null,
+                durationMs: durationRaw ? Number(durationRaw) : null,
+                notes: $('cap-notes').value.trim() || null
+            };
+            if (kind === 'API_EXCHANGE' && !path.startsWith('/')) {
+                toast('API exchange captures require a path starting with /.');
+                return;
+            }
+            safe(request(repoPath('/scenarios/' + sid + '/captures'), { method: 'POST', json: bodyOut })
+                .then((detail) => {
+                    state.scenario = detail;
+                    refreshScenarioSummary(detail.scenario);
+                    renderScenarioPanel();
+                    toast('Capture recorded.', true);
+                }));
+        });
+        on('inv-submit', 'click', () => {
+            const name = $('inv-name').value.trim();
+            const statement = $('inv-statement').value.trim();
+            if (!name || !statement) {
+                toast('Invariant name and statement are required.');
+                return;
+            }
+            safe(request(repoPath('/scenarios/' + sid + '/invariants'), {
+                method: 'POST',
+                json: { name, statement, severity: $('inv-severity').value }
+            }).then((detail) => {
+                state.scenario = detail;
+                refreshScenarioSummary(detail.scenario);
+                renderScenarioPanel();
+                toast('Invariant added.', true);
+            }));
+        });
+        on('test-submit', 'click', () => {
+            const testName = $('test-name').value.trim();
+            if (!testName) {
+                toast('Test name is required.');
+                return;
+            }
+            const durationRaw = $('test-duration').value.trim();
+            safe(request(repoPath('/scenarios/' + sid + '/tests'), {
+                method: 'POST',
+                json: {
+                    testName,
+                    status: $('test-status').value,
+                    source: $('test-source').value,
+                    durationMs: durationRaw ? Number(durationRaw) : null,
+                    evidenceUrl: $('test-url').value.trim() || null
+                }
+            }).then((detail) => {
+                state.scenario = detail;
+                refreshScenarioSummary(detail.scenario);
+                renderScenarioPanel();
+                toast('Test evidence recorded.', true);
+            }));
+        });
+        body.querySelectorAll('[data-act]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const act = button.dataset.act;
+                if (act === 'refresh-scenario') {
+                    safe(openScenario(sid, true));
+                } else if (act === 'delete-scenario') {
+                    if (!window.confirm('Delete scenario "' + state.scenario.scenario.name + '" and its evidence?')) return;
+                    safe(request(repoPath('/scenarios/' + sid), { method: 'DELETE' }).then(() => {
+                        state.scenarios = state.scenarios.filter((item) => item.id !== sid);
+                        state.scenario = null;
+                        $('tab-scenario').disabled = true;
+                        renderScenarios();
+                        setTab('inspector');
+                        toast('Scenario deleted.', true);
+                    }));
+                } else if (act === 'back-scenarios') {
+                    state.scenario = null;
+                    $('tab-scenario').disabled = true;
+                    setTab('inspector');
+                }
+            });
+        });
+    }
+
+    /* ------------------------------------------------------------ scenario */
+
+    function refreshScenarioSummary(summary) {
+        const index = state.scenarios.findIndex((item) => item.id === summary.id);
+        if (index >= 0) state.scenarios[index] = summary;
+        else state.scenarios.unshift(summary);
+        renderScenarios();
+    }
+
+    function renderScenarios() {
+        const list = $('scenario-list');
+        if (!state.repo || state.repo.status !== 'READY') {
+            list.innerHTML = '<div class="result-empty">Upload and parse a repository first.</div>';
+            return;
+        }
+        if (!state.scenarios.length) {
+            list.innerHTML = '<div class="result-empty">No scenarios yet.</div>';
+            return;
+        }
+        list.innerHTML = '';
+        state.scenarios.forEach((scenario) => {
+            const item = document.createElement('div');
+            item.className = 'result-item';
+            item.innerHTML = '<div class="row"><span class="name">' + esc(scenario.name) + '</span>' +
+                '<span class="chip">' + esc(scenario.status) + '</span></div>' +
+                '<div class="meta">' + esc(scenario.type) + ' · ' + scenario.captureCount + ' captures · ' +
+                scenario.linkedNodeCount + ' links</div>';
+            item.addEventListener('click', () => safe(openScenario(scenario.id)));
+            list.appendChild(item);
+        });
+    }
+
+    async function openScenario(id, force) {
+        if (state.scenario && state.scenario.scenario.id === id && !force) {
+            setTab('scenario');
+            return;
+        }
+        const detail = await request(repoPath('/scenarios/' + id));
+        state.scenario = detail;
+        $('tab-scenario').disabled = false;
+        setTab('scenario');
+    }
+
+    /* -------------------------------------------------------------- replay */
+
+    function renderVersions() {
+        const list = $('version-list');
+        if (!state.repo || state.repo.status !== 'READY') {
+            list.innerHTML = '<span class="muted" style="font-size:10px">Requires a READY repository.</span>';
+            return;
+        }
+        list.innerHTML = state.versions.length
+            ? state.versions.map((version) => '<span class="chip ' +
+                (version.role === 'BASELINE' ? 'good' : 'warn') + '">' + esc(version.role) + ': ' +
+                esc(version.name) + '</span>').join('')
+            : '<span class="result-empty">No versions defined.</span>';
+        fillPlanSelects();
+    }
+
+    function fillPlanSelects() {
+        const baseline = $('plan-baseline');
+        const candidate = $('plan-candidate');
+        const build = (select, role, placeholder) => {
+            select.innerHTML = '';
+            const versions = state.versions.filter((version) => version.role === role);
+            if (!versions.length) {
+                select.innerHTML = '<option value="">' + placeholder + '</option>';
+                return;
+            }
+            versions.forEach((version) => {
+                const option = document.createElement('option');
+                option.value = version.id;
+                option.textContent = version.name;
+                select.appendChild(option);
+            });
+        };
+        build(baseline, 'BASELINE', 'No baseline version');
+        build(candidate, 'CANDIDATE', 'No candidate version');
+    }
+
+    function renderPlans() {
+        const list = $('plan-list');
+        if (!state.repo || state.repo.status !== 'READY') {
+            list.innerHTML = '';
+            return;
+        }
+        if (!state.plans.length) {
+            list.innerHTML = '<div class="result-empty">No replay plans.</div>';
+            return;
+        }
+        list.innerHTML = '';
+        state.plans.forEach((plan) => {
+            const item = document.createElement('div');
+            item.className = 'result-item';
+            item.innerHTML = '<div class="row"><span class="name">' + esc(plan.baseline.name) + ' → ' +
+                esc(plan.candidate.name) + '</span><span class="chip">' + esc(plan.status) + '</span></div>' +
+                '<div class="meta">' + plan.recordedCount + '/' + plan.scenarioCount + ' behaviours recorded</div>';
+            item.addEventListener('click', () => safe(loadReport(plan.id)));
+            list.appendChild(item);
+        });
+    }
+
+    async function loadReport(planId) {
+        const report = await request(repoPath('/replay/plans/' + planId + '/report'));
+        state.report = report;
+        $('tab-report').disabled = false;
+        setTab('report');
+    }
+
+    async function refreshPlans() {
+        state.plans = (await request(repoPath('/replay/plans'))) || [];
+        renderPlans();
+    }
+
+    function renderReportPanel() {
+        const body = $('inspector-body');
+        const report = state.report;
+        if (!report) {
+            body.innerHTML = '<div class="empty-panel"><h3>No replay plan</h3>' +
+                '<p>Create baseline and candidate versions, then plan a replay to compare captured evidence.</p></div>';
+            return;
+        }
+        const summary = report.summary;
+        const stat = (value, label) => '<div class="stat"><span>' + value + '</span><label>' + label + '</label></div>';
+        const scenarioRows = report.scenarios.map((scenario) => {
+            const comparisonClass = scenario.comparison === 'NEW_FAILURE' ? 'bad' :
+                scenario.comparison === 'FIXED' ? 'good' : scenario.comparison === 'CHANGED' ? 'warn' : '';
+            const options = ['PASSED', 'FAILED', 'ERROR', 'SKIPPED', 'UNKNOWN'].map((outcome) =>
+                '<option' + (scenario.candidateOutcome === outcome ? ' selected' : '') + '>' + outcome + '</option>'
+            ).join('');
+            return '<div class="report-scenario"><div class="row"><span class="name">' +
+                esc(scenario.scenarioName) + '</span><span class="chip ' + comparisonClass + '">' +
+                esc(scenario.comparison) + '</span></div>' +
+                '<div class="outcomes">baseline ' + esc(scenario.baselineOutcome || '—') + ' / candidate ' +
+                esc(scenario.candidateOutcome || '—') + ' · ' + esc(scenario.evidenceSource) + '</div>' +
+                '<div class="record"><select id="cand-' + esc(scenario.scenarioId) + '" class="control small">' +
+                options + '</select><button class="ghost small" data-record="' + esc(scenario.scenarioId) +
+                '">Record candidate</button></div></div>';
+        }).join('');
+        const findings = report.findings.map((finding) =>
+            '<div class="finding" style="--fc:' + (SEVERITY_COLOR[finding.severity] || '#4b5563') + '">' +
+            '<div class="title">' + esc(finding.title) + ' <span class="muted" style="font-size:9px">' +
+            esc(finding.severity) + '</span></div><div class="detail">' + esc(finding.detail) + '</div></div>'
+        ).join('');
+        const limitations = (report.limitations || []).map((item) => '<div>· ' + esc(item) + '</div>').join('');
+
+        body.innerHTML =
+            '<div class="panel-head">' + kindBadge('REPLAY') + '<h2>' +
+            esc(report.baseline.name) + ' → ' + esc(report.candidate.name) + '</h2>' +
+            '<div class="qname">' + esc(report.status) + ' · execution ' + esc(report.executionStatus) +
+            (report.executionAvailable ? ' (engine available)' : ' (no engine configured)') + '</div></div>' +
+            '<div class="report-summary">' + stat(summary.scenarios, 'Scenarios') + stat(summary.unchanged, 'Unchanged') +
+            stat(summary.changed, 'Changed') + stat(summary.newFailures, 'New failures') +
+            stat(summary.fixed, 'Fixed') + stat(summary.unknown, 'Unknown') + '</div>' +
+            '<div class="action-row"><button data-act="refresh-report">Refresh report</button></div>' +
+            '<section class="section"><div class="section-title">Findings (' + report.findings.length + ')</div>' +
+            (findings || '<div class="result-empty">No findings yet.</div>') + '</section>' +
+            '<section class="section"><div class="section-title">Scenarios (' + report.scenarios.length + ')</div>' +
+            (scenarioRows || '<div class="result-empty">No scenarios in this plan.</div>') + '</section>' +
+            '<section class="section"><div class="section-title">Limitations</div><div class="report-limits">' +
+            (limitations || 'None reported.') + '</div></section>';
+
+        body.querySelectorAll('[data-record]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const scenarioId = button.dataset.record;
+                const select = document.getElementById('cand-' + scenarioId);
+                if (!select) return;
+                safe(request(repoPath('/replay/plans/' + report.planId + '/scenarios/' + scenarioId + '/candidate'), {
+                    method: 'POST',
+                    json: { outcome: select.value, source: 'MANUAL_RECORDING' }
+                }).then(() => loadReport(report.planId)).then(refreshPlans)
+                    .then(() => toast('Candidate evidence recorded.', true)));
+            });
+        });
+        body.querySelectorAll('[data-act]').forEach((button) => {
+            if (button.dataset.act === 'refresh-report') {
+                button.addEventListener('click', () => safe(loadReport(report.planId)));
+            }
+        });
+    }
+
+    /* -------------------------------------------------------- interactions */
+
+    async function createScenario() {
+        if (!state.repo || state.repo.status !== 'READY') {
+            toast('A READY repository is required.');
+            return;
+        }
+        const name = $('scenario-name').value.trim();
+        if (!name) {
+            toast('Scenario name is required.');
+            return;
+        }
+        try {
+            const summary = await request(repoPath('/scenarios'), {
+                method: 'POST',
+                json: { name, type: $('scenario-type').value }
+            });
+            $('scenario-name').value = '';
+            refreshScenarioSummary(summary);
+            await openScenario(summary.id, true);
+            toast('Scenario created.', true);
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    async function createVersion() {
+        if (!state.repo || state.repo.status !== 'READY') {
+            toast('A READY repository is required.');
+            return;
+        }
+        const name = $('version-name').value.trim();
+        if (!name) {
+            toast('Version label is required.');
+            return;
+        }
+        try {
+            const version = await request(repoPath('/replay/versions'), {
+                method: 'POST',
+                json: { role: $('version-role').value, name }
+            });
+            state.versions.push(version);
+            $('version-name').value = '';
+            renderVersions();
+            toast('Version added.', true);
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    async function createPlan() {
+        if (!state.repo || state.repo.status !== 'READY') return;
+        const baselineVersionId = $('plan-baseline').value;
+        const candidateVersionId = $('plan-candidate').value;
+        if (!baselineVersionId || !candidateVersionId) {
+            toast('Both a baseline and a candidate version are required.');
+            return;
+        }
+        try {
+            const plan = await request(repoPath('/replay/plans'), {
+                method: 'POST',
+                json: { baselineVersionId, candidateVersionId }
+            });
+            state.plans.unshift(plan);
+            renderPlans();
+            await loadReport(plan.id);
+            toast('Replay plan created from captured evidence.', true);
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    function bindInspectorActions() {
+        $('inspector-body').addEventListener('click', (event) => {
+            const nodeEl = event.target.closest('[data-node]');
+            if (nodeEl && nodeEl.dataset.node) {
+                safe(selectNode(nodeEl.dataset.node));
+                return;
+            }
+            const actionEl = event.target.closest('[data-act]');
+            if (!actionEl) return;
+            const act = actionEl.dataset.act;
+            if (['callers', 'impact', 'flow', 'tests', 'target', 'paths'].includes(act) &&
+                (!state.selectedNodeId || state.selectedGroupId)) {
+                toast('Select a single class, method or endpoint node first.');
+                return;
+            }
+            if (act === 'callers') {
+                safe(setView('CALLS'));
+            } else if (act === 'impact') {
+                safe(setView('IMPACT'));
+            } else if (act === 'flow') {
+                const summary = state.nodeCache.get(state.selectedNodeId);
+                if (!summary || summary.kind !== 'API_ENDPOINT') {
+                    toast('Request flow requires an API_ENDPOINT node.');
+                    return;
+                }
+                state.flowRoot = summary;
+                safe(setView('FLOW'));
+            } else if (act === 'flow-picker') {
+                state.flowRoot = null;
+                safe(renderFlowPicker());
+            } else if (act === 'target') {
+                state.pathTarget = state.selectedNodeId;
+                const summary = state.nodeCache.get(state.pathTarget);
+                toast('Path target set to ' + (summary ? summary.name : state.pathTarget) + '.', true);
+                const detail = state.detailCache.get(state.selectedNodeId);
+                if (detail) showInspectorHtml(renderNodeHtml(detail));
+            } else if (act === 'paths') {
+                safe(tracePaths());
+            } else if (act === 'tests') {
+                const nodeId = state.selectedNodeId;
+                if (!nodeId) return;
+                const depth = Number($('depth-select').value);
+                safe(request(repoPath('/graph/nodes/' + nodeId + '/affected-tests?depth=' + depth))
+                    .then((result) => {
+                        state.affected = { nodeId, tests: result.tests || [], count: result.count || 0 };
+                        const detail = state.detailCache.get(nodeId);
+                        if (detail) showInspectorHtml(renderNodeHtml(detail));
+                    }));
+            } else if (act === 'link') {
+                if (!state.scenario) {
+                    toast('Create or open a scenario first.');
+                    setTab('scenario');
+                    return;
+                }
+                setTab('scenario');
+            }
+        });
+    }
+
+    /* -------------------------------------------------------------- wiring */
+
+    function showInspectorHtmlPlaceholder() {
+        showInspectorHtml('<div class="empty-panel"><h3>No node selected</h3>' +
+            '<p>Click a node in the graph to inspect its file, line range, annotations, dependencies and evidence.</p>' +
+            '<p class="muted">Architecture views group real repository types. Package and file nodes aggregate types without inventing edges.</p></div>');
+    }
+
+    function bindEvents() {
+        $('auth-tab-login').addEventListener('click', () => setAuthMode('login'));
+        $('auth-tab-register').addEventListener('click', () => setAuthMode('register'));
+        $('auth-form').addEventListener('submit', submitAuth);
+        $('logout-btn').addEventListener('click', signOut);
+
+        $('upload-btn').addEventListener('click', () => $('upload-input').click());
+        $('upload-input').addEventListener('change', (event) => {
+            const file = event.target.files && event.target.files[0];
+            safe(uploadRepository(file));
+        });
+        $('repo-select').addEventListener('change', (event) => {
+            if (event.target.value) safe(openRepository(event.target.value));
+        });
+
+        document.querySelectorAll('#view-tabs button').forEach((button) => {
+            button.addEventListener('click', () => safe(setView(button.dataset.view)));
+        });
+        $('group-select').addEventListener('change', (event) => {
+            state.groupBy = event.target.value;
+            safe(renderArchitecture(true));
+        });
+        $('depth-select').addEventListener('change', () => {
+            if (state.view !== 'ARCHITECTURE' && state.view !== 'FLOW') safe(renderView(false));
+            else if (state.view === 'FLOW' && state.flowRoot) safe(renderFlow(state.flowRoot));
+        });
+        $('fit-btn').addEventListener('click', fitGraph);
+
+        $('node-search').addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            const query = $('node-search').value.trim();
+            if (!query) {
+                $('search-results').innerHTML = '<div class="result-empty">Type at least two characters.</div>';
+                return;
+            }
+            if (query.length < 2) return;
+            searchTimer = setTimeout(() => safe(searchNodes(query)), 260);
+        });
+
+        $('cycles-btn').addEventListener('click', () => safe(showCycles()));
+        $('scenario-create').addEventListener('click', () => safe(createScenario()));
+        $('version-create').addEventListener('click', () => safe(createVersion()));
+        $('plan-create').addEventListener('click', () => safe(createPlan()));
+
+        $('tab-inspector').addEventListener('click', () => setTab('inspector'));
+        $('tab-scenario').addEventListener('click', () => setTab('scenario'));
+        $('tab-report').addEventListener('click', () => setTab('report'));
+
+        bindInspectorActions();
+        window.addEventListener('resize', () => { /* simulation keeps relative positions */ });
+    }
+
+    async function searchNodes(query) {
+        if (!state.repo || state.repo.status !== 'READY') return;
+        try {
+            const page = await request(repoPath('/graph/nodes?q=' + encodeURIComponent(query) + '&size=40'));
+            const results = page.content || [];
+            const list = $('search-results');
+            if (!results.length) {
+                list.innerHTML = '<div class="result-empty">No matching nodes with stored evidence.</div>';
+                return;
+            }
+            list.innerHTML = '';
+            results.forEach((node) => {
+                const item = document.createElement('div');
+                item.className = 'result-item';
+                item.innerHTML = '<div class="row"><span class="name">' + esc(node.name) + '</span>' +
+                    kindBadge(node.kind) + '</div><div class="meta">' + esc(node.filePath) + ':' +
+                    node.startLine + ' · ' + esc(node.packageName || '') + '</div>';
+                item.addEventListener('click', () => safe(selectNode(node.id, node)));
+                list.appendChild(item);
+            });
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    async function boot() {
+        initGraph();
+        bindEvents();
+        setAuthMode('login');
+        showInspectorHtmlPlaceholder();
+        const stored = sessionStorage.getItem('waskel.session');
+        if (stored) {
+            try {
+                state.session = JSON.parse(stored);
+            } catch (error) {
+                sessionStorage.removeItem('waskel.session');
+            }
+        }
+        if (!state.session) {
+            showAuth();
+            return;
+        }
+        showApp();
+        $('search-results').innerHTML = '<div class="result-empty">Type at least two characters.</div>';
+        try {
+            await loadRepositories();
+        } catch (error) {
+            if (error.status === 401) return;
+            toast(error.message);
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => safe(boot()));
+    } else {
+        safe(boot());
+    }
+})();

@@ -1,5 +1,8 @@
 package com.devmind.ai.common;
 
+import com.devmind.ai.behaviour.BehaviourValidationException;
+import com.devmind.ai.repository.InvalidRepositoryException;
+import com.devmind.ai.repository.RepositoryStateException;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +50,21 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InvalidDocumentException.class)
     ResponseEntity<ProblemDetail> handleInvalidDocument(InvalidDocumentException ex) {
         return problem(HttpStatus.BAD_REQUEST, "INVALID_DOCUMENT", ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidRepositoryException.class)
+    ResponseEntity<ProblemDetail> handleInvalidRepository(InvalidRepositoryException ex) {
+        return problem(HttpStatus.BAD_REQUEST, "INVALID_REPOSITORY", ex.getMessage());
+    }
+
+    @ExceptionHandler(RepositoryStateException.class)
+    ResponseEntity<ProblemDetail> handleRepositoryState(RepositoryStateException ex) {
+        return problem(HttpStatus.CONFLICT, ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(BehaviourValidationException.class)
+    ResponseEntity<ProblemDetail> handleBehaviourValidation(BehaviourValidationException ex) {
+        return problem(HttpStatus.BAD_REQUEST, ex.getCode(), ex.getMessage());
     }
 
     @ExceptionHandler(BadCredentialsException.class)

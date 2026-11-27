@@ -6,6 +6,8 @@ I built it for developers who are exploring a codebase, getting familiar with a 
 
 I treated this as an end-to-end backend project, not just a thin wrapper around an LLM API. I wanted to work through document parsing and chunking, embeddings, vector retrieval, user-scoped data, asynchronous processing and recovery, conversation history, usage limits, and swappable AI providers in one working application.
 
+The same project then went further: it ingests Java/Spring Boot repository ZIPs into an evidence-backed graph — files, types, methods, calls, inheritance, Spring endpoints and JPA entities — and exposes that graph through **WASKEL**, a graph-first architecture intelligence UI at `/app/`. Phase 2 adds behaviour capture and a replay foundation that compares recorded evidence only; it does **not** execute repository code or simulate production behaviour.
+
 ## What I built
 
 - JWT registration and login with stateless API authentication.
@@ -15,7 +17,47 @@ I treated this as an end-to-end backend project, not just a thin wrapper around 
 - Cited chat, recent conversation context, full conversation history, and a database-locked rolling 24-hour request quota.
 - Local deterministic hash embeddings and extractive answers by default; no API key is needed.
 - Optional OpenAI-compatible embeddings and chat with connect/read timeouts, bounded transient retries, and a maximum output-token setting.
+- Secure Java ZIP repository ingestion (size, entry-count, path and extension allowlisting) parsed with JavaParser. Every stored node and edge carries a file, line and trimmed source-line evidence.
+- Graph query APIs for search, node detail, incoming/outgoing dependencies, callers, impact, affected tests and Spring request flows.
+- Interactive architecture views grouped by type, package or file, with circular-dependency detection (Tarjan SCC), shortest dependency paths, and a node inspector showing annotations, source excerpt and evidence.
+- Behaviour capture: scenarios, API exchanges, test evidence, business invariants, and scenario-to-node links (`ENTRY_POINT`, `EXERCISES`, `VERIFIES`, `IMPACTS`).
+- Replay foundation: baseline/candidate versions, replay plans built from captured evidence, candidate outcome recording, evidence-only comparison, and a Change Replay Report with findings and explicit limitations.
 - Actuator health, springdoc Swagger UI, Flyway schema migrations, graceful shutdown, and a working Maven wrapper.
+
+Full application simulation, automated code execution and production behaviour prediction are **not implemented**; Phase 2 stores contracts and evidence for them.
+
+## WASKEL UI
+
+Three panes: a repository explorer on the left, the interactive architecture graph in the centre, and the WASKEL inspector on the right.
+
+<p align="center">
+  <img src="docs/images/waskel-architecture.png" alt="WASKEL architecture graph with inspector" width="100%">
+</p>
+
+*Architecture view grouped by type. Selecting `PaymentService` shows its file, its `DEPENDS_ON` edges with the exact source line and declaration for each, and allows zoom, pan, drag and fit.*
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/waskel-api-flow.png" alt="API request flow">
+      <p><em>Request flow for <code>POST /api/payments</code>. Every edge carries its stored resolution — <code>ANNOTATION</code> for the Spring mapping, <code>RESOLVED</code> or <code>CONVENTION</code> for calls — and the inspector lists the source line behind each hop.</em></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/waskel-scenario.png" alt="Behaviour scenario with evidence">
+      <p><em>Behaviour scenario <code>Daily transfer limit</code> linked to the endpoint, the service method and the rejecting test. Captures, invariants and test evidence are recorded artifacts, not re-executed code.</em></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/waskel-replay-report.png" alt="Change Replay Report">
+      <p><em>Change Replay Report for <code>v1.0.0 → v1.1.0-rc</code>: findings, per-scenario comparison and explicit limitations. Execution is <code>NOT_EVALUATED</code> because no isolated engine is wired in this build.</em></p>
+    </td>
+    <td width="50%">
+      <p><strong>Honest by construction.</strong> Every node is written by the JavaParser analyzer from a real repository file; unresolved symbols are omitted, never guessed. Package and file nodes are aggregations of stored nodes. Replay compares recorded evidence only — no repository code is executed and no production behaviour is predicted.</p>
+      <p><strong>About these screenshots.</strong> They are real renders of the shipped static UI at <code>/app/</code>, run against the fixture repository <code>src/test/resources/fixtures/payment-service</code>. Node counts, edges and evidence lines come from that repository's source files. The replay figures are manually recorded sample evidence used to exercise the report, not a measured result of any deployment.</p>
+    </td>
+  </tr>
+</table>
 
 ## Stack
 
@@ -99,15 +141,35 @@ The executable JAR still requires a reachable pgvector database. `./mvnw -B test
 
 Verified locally on 2026-11-27:
 
-- `./mvnw -B test`: **20 tests passed**, no failures or errors.
+- `./mvnw -B test`: **33 tests passed**, no failures or errors (includes the Phase 2 graph and replay unit tests).
 - `./mvnw -B -DskipITs verify`: **build successful**, producing `target/devmind-ai-0.1.0.jar`.
 
-Verified in GitHub Actions on 2026-11-27:
+Verified in GitHub Actions on 2026-11-27 (pre-Phase 2 commit):
 
 - `./mvnw -B verify`: **22 tests passed** — 20 unit tests and 2 Testcontainers integration tests — with no failures or errors.
 - Flyway applied V1 and V2 to PostgreSQL 16 with pgvector, JPA schema validation passed, and the end-to-end upload/index/retrieve/cite flow succeeded.
 
-Docker was not installed on the preparation machine, so the Docker image and Compose stack were **not run locally**. The Testcontainers integration suite and live Flyway migrations were executed successfully in CI.
+Docker was not installed on the preparation machine, so the Docker image, Compose stack and Testcontainers suites were **not run locally**. Phase 1/2 integration tests (`RepositoryIntelligenceIT`, `ArchitectureIntelligenceIT`) and live Flyway migrations for V3/V4 run under `./mvnw -B verify`; CI provides the Docker daemon and pgvector service needed for them.
+
+## WASKEL architecture intelligence
+
+Open `http://localhost:8080/app/` and sign in. The UI is a static, offline D3 application served by Spring Boot; it uses the same JWT API as every other client.
+
+| Area | What it shows |
+| --- | --- |
+| Left | Repository selector, graph facts (nodes, edges, types, methods, API endpoints, cycles), explorer search, behaviour scenarios, replay versions and plans |
+| Center | Architecture graph grouped by type, package or file; callers; impact; API request flow; circular-dependency components; shortest dependency paths. Zoom, pan, drag and fit are supported. |
+| Right | Inspector: file and line range, annotations, source excerpt, incoming/outgoing edges with resolution, a link to every piece of evidence, plus scenario capture forms and the Change Replay Report |
+
+Honesty rules enforced by the graph:
+
+- Every node and edge is written by the JavaParser analyzer from a real repository file. Unresolved symbols are omitted, never inferred on the client.
+- Package and file nodes are aggregations of stored nodes; edges between them are only edges that already exist between members. Architecture views do not invent relationships.
+- Circular dependencies come from Tarjan SCC over stored `DEPENDS_ON`, `EXTENDS` and `IMPLEMENTS` edges. The canvas lists component topology without drawing edges it cannot attribute.
+- Request-flow edges expose their stored resolution (`RESOLVED`, `ANNOTATION`, `CONVENTION`); unresolved targets are not rendered.
+- Replay comparisons use recorded baseline/candidate evidence only. Missing evidence remains `UNKNOWN`, and the report states that no repository code was executed.
+
+Phase 2 completion demonstrates: upload a Java repository, open its architecture graph, select a class and inspect relationships and evidence, trace an endpoint's request flow, then create a scenario, capture an API exchange, link it to the endpoint node, plan a replay and record a candidate outcome to produce a report.
 
 The Docker image build packages the JAR with tests skipped; CI is the test-running path.
 
@@ -119,7 +181,9 @@ The Docker image build packages the JAR with tests skipped; CI is the test-runni
 4. If it is `FAILED`, call `POST /api/v1/documents/{id}/retry` and continue polling.
 5. Ask a question with `POST /api/v1/chat`, then read the returned conversation or list prior conversations.
 
-All document, chat, and conversation routes require `Authorization: Bearer <accessToken>`. Documents and conversations are scoped to the authenticated user.
+For repository intelligence, upload a `.zip` to `POST /api/v1/repositories`, poll until `READY`, then query `/api/v1/repositories/{id}/graph/...`. Scenarios live under `/api/v1/repositories/{id}/scenarios` and replay plans under `/api/v1/repositories/{id}/replay`.
+
+All document, chat, graph, scenario, and replay routes require `Authorization: Bearer <accessToken>`. Documents, conversations, repositories, scenarios, and plans are scoped to the authenticated user.
 
 ## Ingestion recovery
 
@@ -136,6 +200,10 @@ Startup requeues every document left in PROCESSING so chunks without embeddings 
 | `src/main/java/com/devmind/ai/ai` | Spring AI provider adapters and local implementations |
 | `src/main/java/com/devmind/ai/retrieval` | Query embedding and pgvector search |
 | `src/main/java/com/devmind/ai/chat` | Context assembly, cited answers, conversations, and quota |
+| `src/main/java/com/devmind/ai/repository` | Secure ZIP ingestion, JavaParser graph analysis, graph queries and architecture views |
+| `src/main/java/com/devmind/ai/behaviour` | Behaviour scenarios, captures, test evidence, invariants and graph links |
+| `src/main/java/com/devmind/ai/replay` | Replay versions, plans, evidence comparison, report and execution-engine boundary |
+| `src/main/resources/static/app` | WASKEL D3 UI (HTML, CSS, JS, vendored D3) |
 | `src/main/resources/db/migration` | Flyway schema migrations |
 | `src/test` | Unit tests and Testcontainers-backed API integration tests |
 | `docs` | Architecture, API, and configuration references |

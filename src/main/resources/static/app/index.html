@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WASKEL - Architecture Intelligence</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e13'/%3E%3Cpath d='M7 9l4 14 5-9 5 9 4-14' fill='none' stroke='%232dd4bf' stroke-width='2.4' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/app/app.css">
+</head>
+<body>
+<div id="auth-overlay" class="auth-overlay">
+    <div class="auth-card">
+        <div class="brand-mark">WASKEL</div>
+        <div class="auth-subtitle">Graph-first engineering intelligence</div>
+        <div class="auth-tabs">
+            <button type="button" id="auth-tab-login" class="active">Sign in</button>
+            <button type="button" id="auth-tab-register">Create account</button>
+        </div>
+        <form id="auth-form" autocomplete="on">
+            <label>Email<input type="email" id="auth-email" required autocomplete="email"></label>
+            <label>Password<input type="password" id="auth-password" required autocomplete="current-password" minlength="8"></label>
+            <label id="auth-name-row" class="hidden">Display name<input type="text" id="auth-name" autocomplete="name" maxlength="100"></label>
+            <button type="submit" id="auth-submit" class="primary">Sign in</button>
+            <div id="auth-error" class="auth-error"></div>
+        </form>
+        <div class="auth-note">Every node and edge in WASKEL comes from actual repository analysis. Unresolved symbols are omitted, never guessed.</div>
+    </div>
+</div>
+
+<div id="app" class="app hidden">
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-mark small">WASKEL</span>
+            <span class="brand-sub">Architecture Intelligence</span>
+        </div>
+        <div class="topbar-center">
+            <span id="repo-pill" class="pill">No repository</span>
+            <span id="mode-pill" class="pill mode">Advisor</span>
+        </div>
+        <div class="topbar-actions">
+            <button type="button" id="upload-btn" class="ghost">Upload ZIP</button>
+            <input type="file" id="upload-input" accept=".zip,application/zip" hidden>
+            <button type="button" id="logout-btn" class="ghost">Sign out</button>
+        </div>
+    </header>
+
+    <aside class="sidebar">
+        <section class="side-section">
+            <div class="side-label">Repository</div>
+            <select id="repo-select" class="control"></select>
+            <div id="repo-status" class="repo-status">Sign in and upload a Java repository to begin.</div>
+        </section>
+
+        <section class="side-section">
+            <div class="side-label">Graph facts</div>
+            <div class="stat-grid">
+                <div class="stat"><span id="stat-nodes">-</span><label>Nodes</label></div>
+                <div class="stat"><span id="stat-edges">-</span><label>Edges</label></div>
+                <div class="stat"><span id="stat-types">-</span><label>Types</label></div>
+                <div class="stat"><span id="stat-methods">-</span><label>Methods</label></div>
+                <div class="stat"><span id="stat-tests">-</span><label>APIs</label></div>
+                <div class="stat"><span id="stat-cycles">-</span><label>Cycles</label></div>
+            </div>
+            <button type="button" id="cycles-btn" class="link-btn">Inspect dependency cycles</button>
+        </section>
+
+        <section class="side-section grow">
+            <div class="side-label">Explorer</div>
+            <input type="search" id="node-search" class="control" placeholder="Search classes, methods, files">
+            <div id="search-results" class="result-list"></div>
+        </section>
+
+        <section class="side-section">
+            <div class="side-label">Behaviour scenarios</div>
+            <div class="inline-form">
+                <input type="text" id="scenario-name" class="control" placeholder="Scenario name" maxlength="200">
+                <select id="scenario-type" class="control">
+                    <option value="API_REQUEST">API request</option>
+                    <option value="EVENT">Event</option>
+                    <option value="TEST_FLOW">Test flow</option>
+                </select>
+                <button type="button" id="scenario-create" class="primary small">Create</button>
+            </div>
+            <div id="scenario-list" class="result-list compact"></div>
+        </section>
+
+        <section class="side-section">
+            <div class="side-label">Replay foundation</div>
+            <div class="inline-form">
+                <input type="text" id="version-name" class="control" placeholder="Version label" maxlength="200">
+                <select id="version-role" class="control">
+                    <option value="BASELINE">Baseline</option>
+                    <option value="CANDIDATE">Candidate</option>
+                </select>
+                <button type="button" id="version-create" class="ghost small">Add version</button>
+            </div>
+            <div id="version-list" class="chip-list"></div>
+            <div class="inline-form">
+                <select id="plan-baseline" class="control"></select>
+                <select id="plan-candidate" class="control"></select>
+                <button type="button" id="plan-create" class="ghost small">Plan replay</button>
+            </div>
+            <div id="plan-list" class="result-list compact"></div>
+        </section>
+    </aside>
+
+    <main class="canvas-wrap">
+        <svg id="graph" role="img" aria-label="Repository architecture graph"></svg>
+        <div id="graph-empty" class="graph-empty">Select a repository to load its evidence-backed graph.</div>
+        <div class="canvas-toolbar">
+            <div class="view-tabs" id="view-tabs">
+                <button type="button" data-view="ARCHITECTURE" class="active">Architecture</button>
+                <button type="button" data-view="CALLS">Call graph</button>
+                <button type="button" data-view="IMPACT">Impact</button>
+                <button type="button" data-view="FLOW">API flow</button>
+            </div>
+            <select id="group-select" class="control small" title="Group architecture by">
+                <option value="TYPE">Group: types</option>
+                <option value="PACKAGE">Group: packages</option>
+                <option value="FILE">Group: files</option>
+            </select>
+            <select id="depth-select" class="control small" title="Traversal depth">
+                <option value="2">Depth 2</option>
+                <option value="3">Depth 3</option>
+                <option value="4" selected>Depth 4</option>
+                <option value="5">Depth 5</option>
+            </select>
+            <button type="button" id="fit-btn" class="ghost small">Fit</button>
+        </div>
+        <div class="legend">
+            <span><i style="background:#2dd4bf"></i>Class</span>
+            <span><i style="background:#22d3ee"></i>Interface</span>
+            <span><i style="background:#fb923c"></i>API</span>
+            <span><i style="background:#f472b6"></i>Table</span>
+            <span><i style="background:#a78bfa"></i>Package</span>
+            <span><i style="background:#4ade80"></i>Test</span>
+        </div>
+        <div id="view-banner" class="view-banner hidden"></div>
+        <div id="toast" class="toast hidden"></div>
+    </main>
+
+    <aside class="inspector">
+        <div class="panel-tabs">
+            <button type="button" id="tab-inspector" class="active">Inspector</button>
+            <button type="button" id="tab-scenario" disabled>Scenario</button>
+            <button type="button" id="tab-report" disabled>Replay report</button>
+        </div>
+        <div id="inspector-body" class="panel-body">
+            <div class="empty-panel">
+                <h3>No node selected</h3>
+                <p>Click a node in the graph to inspect its file, line range, annotations, dependencies and evidence.</p>
+                <p class="muted">Architecture views group real repository types. Package and file nodes aggregate types without inventing edges.</p>
+            </div>
+        </div>
+    </aside>
+
+    <footer class="statusbar">
+        <span id="status-left">Evidence-backed graph. Unresolved symbols are omitted, never guessed.</span>
+        <span id="status-right">Replay records and compares evidence only; no repository code is executed.</span>
+    </footer>
+</div>
+
+<script src="/app/vendor/d3.min.js"></script>
+<script src="/app/app.js"></script>
+</body>
+</html>

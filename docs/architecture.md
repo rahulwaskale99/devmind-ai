@@ -120,8 +120,55 @@ For an existing conversation, the latest six messages are reversed into chronolo
 | `messages` | Conversation, `USER`/`ASSISTANT` role, content, model, token counts |
 | `message_sources` | Persisted citation number, document/chunk identity, score, excerpt |
 | `usage_events` | Per-user request reservation and token accounting |
+| `repository_projects` | Owner, archive name, status, counts, error code |
+| `repository_files` | Stored path, language, text, test flag and line count per project |
+| `code_nodes` | Files, types, methods, Spring endpoints and JPA tables with line ranges, package, annotations and signature |
+| `code_edges` | Typed graph edges with target label, resolution, file, line and evidence |
+| `behaviour_scenarios` | Scenario name/type/status, owner, project and optional entry node |
+| `scenario_captures` | API exchange, event or test observation with request/response payloads and outcome |
+| `test_evidence` | Recorded test result, optional test-method node and evidence URL |
+| `business_invariants` | Severity and verification status per scenario |
+| `scenario_node_links` | `ENTRY_POINT` / `EXERCISES` / `VERIFIES` / `IMPACTS` links to graph nodes |
+| `replay_versions`, `replay_plans`, `replay_plan_scenarios` | Baseline/candidate versions, plan membership, recorded candidate outcomes and comparisons |
 
 Foreign keys cascade user/document/conversation deletion. `message_sources` intentionally retains document/chunk IDs and a text excerpt without foreign keys to those records, so citations survive document deletion. A per-user unique constraint on the extracted-content SHA-256 rejects duplicate documents.
+
+## Repository intelligence
+
+Repository uploads are ZIP archives. `SecureZipExtractor` rejects absolute or traversal paths, enforces entry count, archive and uncompressed size limits, per-file size limits and an extension allowlist, then stores file text through JDBC. Analysis runs on a dedicated executor after the upload transaction commits.
+
+`JavaGraphAnalyzer` parses with JavaParser and resolves types with a `JavaParserTypeSolver` rooted at the extracted source tree:
+
+| Node kind | Source |
+| --- | --- |
+| `FILE` | Stored repository file |
+| `CLASS`, `INTERFACE`, `ENUM`, `RECORD`, `ANNOTATION` | Type declarations with package and annotations |
+| `METHOD`, `CONSTRUCTOR` | Callables with signature, return type and test flag |
+| `API_ENDPOINT` | Spring mapping annotations (`GetMapping`, `PostMapping`, …) with HTTP method and route |
+| `DATABASE_TABLE` | `@Entity` types and `@Table(name=...)` or snake-case convention |
+
+Edges include `CONTAINS`, `CALLS` (resolved qualified signature), `DEPENDS_ON` (fields, parameters, return and generic types), `EXTENDS`, `IMPLEMENTS`, `HANDLED_BY`, `ACCESSES_ENTITY`, `USES_ENTITY` and `MAPS_TO_TABLE`. Each row stores `resolution` (`RESOLVED`, `ANNOTATION`, `CONVENTION`), the source file, line number and trimmed evidence line. Symbols that cannot be resolved are omitted rather than fabricated.
+
+Architecture views are query-time aggregations:
+
+- `TYPE` returns stored type nodes with method/test counts and type edges grouped by endpoint pair.
+- `PACKAGE` groups by stored `package_name` and keeps only edges that cross package boundaries.
+- `FILE` groups by stored file path and keeps only edges that cross files.
+
+Group nodes are not new facts; they aggregate existing nodes and edges. Circular dependencies are computed in Java with an iterative Tarjan SCC over stored type edges, not in SQL. Dependency paths use a depth-limited BFS over stored navigable edges, return only minimal-depth paths (forward first, then reversed) and attach the stored evidence edge for each hop. Traversal queries use recursive CTEs with cycle prevention and a per-node minimum depth.
+
+## Behaviour capture and replay foundation
+
+Phase 2 models, stores and compares evidence for future replay. It deliberately does not simulate an application.
+
+- A **scenario** is a named, owner-scoped hypothesis of behaviour (`API_REQUEST`, `EVENT`, `TEST_FLOW`) linked to an optional entry graph node and to any number of graph nodes with typed relations.
+- A **capture** records an observed API exchange, event or test observation: method, path, headers, bodies, status, duration, outcome and observation time. Captures are evidence supplied by a user or imported system.
+- **Test evidence** links a recorded test result to an optional test-method graph node. **Business invariants** hold the rules the scenario is expected to preserve.
+- **Replay versions** label a baseline and a candidate. A **replay plan** is a snapshot of all scenarios in the project that already have captured evidence, with their latest baseline outcome.
+- Recording a candidate outcome runs `ReplayComparisons`: missing/unknown/skipped evidence stays `UNKNOWN`; candidate-only success is `FIXED`; baseline-only success is `NEW_FAILURE`; equal outcomes are `UNCHANGED`; anything else is `CHANGED`.
+- The **Change Replay Report** counts comparisons, emits findings with severities and lists limitations. Comparisons never infer from absent evidence.
+
+`BehaviourExecutionEngine` is the isolated-execution contract for future phases. The only implementation is `UnavailableBehaviourExecutionEngine`, which reports unavailable; reports therefore carry `executionAvailable: false` and `executionStatus: NOT_EVALUATED`. No repository code is compiled or run by this application.
 
 ## Provider boundary
 
@@ -138,3 +185,7 @@ The database column and HNSW index are fixed at 1,536 dimensions. Changing provi
 - JWT signing uses a symmetric secret. Authentication is stateless, but there is no refresh-token, revocation, or account-management flow.
 - Health exposure is limited to `health` and `info`; health details are not public. This is not a production readiness, observability, backup, or deployment design.
 - Redis, Kafka, AWS resources, response streaming, and production hardening are absent.
+- Repository analysis is in-process and single-instance. Limits apply (25 MiB archive, 50 MiB uncompressed, 5,000 entries, 2,000 Java files); larger repositories must be split. Only Java/Spring sources are analyzed; other languages are stored but not graphed.
+- Architecture views are derived from stored edges and never add inferred relationships. Unresolved calls and dependencies are omitted. The browser caps very large views to the 650 highest-degree nodes and says so.
+- Behaviour capture records evidence supplied by a user or import. Replay compares that evidence only: it does not execute repository code, simulate traffic, or predict production behaviour. `BehaviourExecutionEngine` is an interface without an isolated runtime implementation.
+- The WASKEL UI is static HTML/CSS/JS with a locally vendored D3 build; there is no Node build step, and assets are served from the application classpath.

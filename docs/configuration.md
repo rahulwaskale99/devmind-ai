@@ -81,6 +81,21 @@ Retrieval searches only the current user's `READY` documents. Scores are `1 - co
 
 Each chat request reserves quota before retrieval. No-context answers and failed provider calls still consume a reservation. The count and insert are serialized per user with a PostgreSQL transaction advisory lock; this is not a Redis or gateway rate limiter.
 
+## Repository intelligence
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `REPOSITORY_MAX_ARCHIVE_SIZE` | `26214400` | Uploaded ZIP size limit in bytes (25 MiB). |
+| `REPOSITORY_MAX_UNCOMPRESSED_SIZE` | `52428800` | Sum of extracted bytes limit (50 MiB). |
+| `REPOSITORY_MAX_FILE_SIZE` | `1048576` | Per-file limit in bytes; must be within the uncompressed limit. |
+| `REPOSITORY_MAX_ENTRIES` | `5000` | Maximum ZIP entries. |
+| `REPOSITORY_MAX_JAVA_FILES` | `2000` | Maximum Java files; must be within the entry limit. |
+| `REPOSITORY_MAX_PATH_LENGTH` | `1024` | Maximum stored path length; at least 64. |
+| `REPOSITORY_DEFAULT_QUERY_DEPTH` | `5` | Default traversal depth. |
+| `REPOSITORY_MAX_QUERY_DEPTH` | `8` | Maximum traversal depth; at most 20. |
+
+Repository analysis runs on its own executor with the same single-instance assumptions as ingestion. The repository ZIP limits are independent of the 5 MiB document upload limit.
+
 ## Fixed application settings
 
 These are set in `application.yml` rather than exposed as dedicated environment placeholders:
@@ -97,7 +112,7 @@ These are set in `application.yml` rather than exposed as dedicated environment 
 | Graceful shutdown | Enabled; ingestion executor waits up to 30 seconds |
 | Ingestion executor | Core 2, max 4 threads, queue capacity 100, caller-runs rejection |
 
-`/actuator/health`, authentication routes, OpenAPI JSON, and Swagger UI are public. Other routes, including `/actuator/info`, require authentication.
+`/actuator/health`, authentication routes, OpenAPI JSON, Swagger UI, the redirect at `/`, and the static WASKEL assets under `/app/**` are public. Other routes, including `/actuator/info` and every graph, scenario and replay endpoint, require authentication.
 
 ## Validation and failure behavior
 

@@ -18,8 +18,8 @@ spring:
     locations: classpath:db/migration
   servlet:
     multipart:
-      max-file-size: 5MB
-      max-request-size: 6MB
+      max-file-size: 25MB
+      max-request-size: 26MB
   jackson:
     default-property-inclusion: non_null
 
@@ -49,6 +49,15 @@ devmind:
     chunk-overlap: ${CHUNK_OVERLAP:200}
     embedding-batch-size: ${EMBEDDING_BATCH_SIZE:32}
     max-file-size: ${MAX_FILE_SIZE:5242880}
+  repository:
+    max-archive-size: ${REPOSITORY_MAX_ARCHIVE_SIZE:26214400}
+    max-uncompressed-size: ${REPOSITORY_MAX_UNCOMPRESSED_SIZE:52428800}
+    max-file-size: ${REPOSITORY_MAX_FILE_SIZE:1048576}
+    max-entries: ${REPOSITORY_MAX_ENTRIES:5000}
+    max-java-files: ${REPOSITORY_MAX_JAVA_FILES:2000}
+    max-path-length: ${REPOSITORY_MAX_PATH_LENGTH:1024}
+    default-query-depth: ${REPOSITORY_DEFAULT_QUERY_DEPTH:5}
+    max-query-depth: ${REPOSITORY_MAX_QUERY_DEPTH:8}
   ai:
     provider: ${AI_PROVIDER:local}
     openai:
