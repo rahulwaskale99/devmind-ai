@@ -11,7 +11,7 @@ DevMind AI is a Spring Boot engineering knowledge assistant. Users register, upl
 - Cited chat, recent conversation context, full conversation history, and a database-locked rolling 24-hour request quota.
 - Local deterministic hash embeddings and extractive answers by default; no API key is needed.
 - Optional OpenAI-compatible embeddings and chat with connect/read timeouts, bounded transient retries, and a maximum output-token setting.
-- Actuator health, springdoc Swagger UI, Flyway V1 schema management, graceful shutdown, and a working Maven wrapper.
+- Actuator health, springdoc Swagger UI, Flyway schema migrations, graceful shutdown, and a working Maven wrapper.
 
 Redis, Kafka, AWS deployment, streaming responses, and production hardening are **not implemented**. The local providers are deterministic baselines, not a claim of general-purpose LLM quality.
 
@@ -37,7 +37,7 @@ docker compose up --build -d
 docker compose ps
 ```
 
-Compose starts `pgvector/pgvector:pg16` and the application. It waits for the database healthcheck, and Flyway creates the `vector` extension and V1 tables on first startup. Database data is kept in the named volume `devmind-pgdata`.
+Compose starts `pgvector/pgvector:pg16` and the application. It waits for the database healthcheck, and Flyway creates the `vector` extension and application tables on first startup. Database data is kept in the named volume `devmind-pgdata`.
 
 The app is available at `http://localhost:8080` unless `APP_PORT` is changed. The default local AI provider makes no external AI calls.
 
@@ -129,7 +129,7 @@ Startup requeues every document left in PROCESSING so chunks without embeddings 
 | `src/main/java/com/devmind/ai/ai` | Spring AI provider adapters and local implementations |
 | `src/main/java/com/devmind/ai/retrieval` | Query embedding and pgvector search |
 | `src/main/java/com/devmind/ai/chat` | Context assembly, cited answers, conversations, and quota |
-| `src/main/resources/db/migration` | Flyway V1 schema |
+| `src/main/resources/db/migration` | Flyway schema migrations |
 | `src/test` | Unit tests and Testcontainers-backed API integration tests |
 | `docs` | Architecture, API, and configuration references |
 

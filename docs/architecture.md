@@ -13,7 +13,7 @@ flowchart TB
         Queue["In-process async executor<br/>core 2, max 4, queue 100"]
         Chat["Retrieval and cited chat<br/>history, sources, quota"]
         Interfaces["Spring AI core interfaces<br/>EmbeddingModel / ChatModel"]
-        Migration["Flyway V1"]
+        Migration["Flyway migrations"]
     end
     DB[("PostgreSQL 16<br/>pgvector 1536, HNSW cosine index")]
     Local["Default local providers<br/>hash embeddings, extractive answers"]
