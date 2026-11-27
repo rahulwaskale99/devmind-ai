@@ -159,7 +159,7 @@ Group nodes are not new facts; they aggregate existing nodes and edges. Circular
 
 ## Behaviour capture and replay foundation
 
-Phase 2 models, stores and compares evidence for future replay. It deliberately does not simulate an application.
+Phase 2 models, stores and compares captured evidence; Phase 3 executes replay plans in isolation so those comparisons can come from real runs.
 
 - A **scenario** is a named, owner-scoped hypothesis of behaviour (`API_REQUEST`, `EVENT`, `TEST_FLOW`) linked to an optional entry graph node and to any number of graph nodes with typed relations.
 - A **capture** records an observed API exchange, event or test observation: method, path, headers, bodies, status, duration, outcome and observation time. Captures are evidence supplied by a user or imported system.
@@ -168,7 +168,15 @@ Phase 2 models, stores and compares evidence for future replay. It deliberately 
 - Recording a candidate outcome runs `ReplayComparisons`: missing/unknown/skipped evidence stays `UNKNOWN`; candidate-only success is `FIXED`; baseline-only success is `NEW_FAILURE`; equal outcomes are `UNCHANGED`; anything else is `CHANGED`.
 - The **Change Replay Report** counts comparisons, emits findings with severities and lists limitations. Comparisons never infer from absent evidence.
 
-`BehaviourExecutionEngine` is the isolated-execution contract for future phases. The only implementation is `UnavailableBehaviourExecutionEngine`, which reports unavailable; reports therefore carry `executionAvailable: false` and `executionStatus: NOT_EVALUATED`. No repository code is compiled or run by this application.
+## Isolated behaviour execution
+
+Phase 3 adds real execution behind an explicit opt-in (`EXECUTION_ENABLED=true`). `ExecutionService` validates the plan and enforces one active run per plan; `ExecutionOrchestrator` materialises source for both sides, builds each independently, runs only the tests the plan selected, optionally serves the candidate JAR, replays each API scenario over HTTP, and cleans up containers and workspaces in a final step that runs even after failures.
+
+- `ExecutionSandbox` is the boundary. `CliDockerSandbox` shells out to the Docker CLI with fixed hardened flags instead of giving workloads access to the Docker socket. Executed code cannot reach the host filesystem, the socket, secrets or production credentials: source is mounted read-only, only the per-run work directory and Maven cache are writable, tests run with `--network none`, and build/serve use an internal bridge.
+- `ExecutionScripts` holds the only command templates that ever run (`mvn -DskipTests package`, an offline `mvn test` with a resolved selector, `java -jar`, `curl`). Scenario payloads choose paths and expectations; they never become shell commands.
+- Sides run in order: baseline prepare/build/test, then candidate prepare/build/test/serve/request. A failed or timed-out step stops later stages, but cleanup always runs, and stale labelled containers are also swept once at application startup.
+- `ExecutionComparisons` compares only real outcomes. A skipped or missing side stays `UNKNOWN`; equal outcomes are `UNCHANGED`; HTTP status and JSON body differences (with configured field exclusions) only downgrade an `UNCHANGED` outcome to `CHANGED`; candidate-only pass is `FIXED`; baseline-only pass is `NEW_FAILURE`.
+- Successful candidate executions are persisted as `RECORDED` evidence, so the evidence-only report and the certificate agree. `ExecutionService.certificate` reports executed scenarios, unverified scenarios with reasons, behaviour differences, new failures, fixes, invariant results, execution errors, environment metadata and source hashes. A scenario that was never executed is never claimed as passed.
 
 ## Provider boundary
 
@@ -187,5 +195,6 @@ The database column and HNSW index are fixed at 1,536 dimensions. Changing provi
 - Redis, Kafka, AWS resources, response streaming, and production hardening are absent.
 - Repository analysis is in-process and single-instance. Limits apply (25 MiB archive, 50 MiB uncompressed, 5,000 entries, 2,000 Java files); larger repositories must be split. Only Java/Spring sources are analyzed; other languages are stored but not graphed.
 - Architecture views are derived from stored edges and never add inferred relationships. Unresolved calls and dependencies are omitted. The browser caps very large views to the 650 highest-degree nodes and says so.
-- Behaviour capture records evidence supplied by a user or import. Replay compares that evidence only: it does not execute repository code, simulate traffic, or predict production behaviour. `BehaviourExecutionEngine` is an interface without an isolated runtime implementation.
+- Behaviour capture records evidence supplied by a user or import. Replay compares that evidence; execution is opt-in, isolated to disposable containers with resource limits and cleanup, and never replays production writes or events. Without a configured Docker engine, reports explicitly stay `NOT_EVALUATED` and run starts are rejected.
+- Execution fidelity is bounded by the selected tests, the HTTP scenarios and their single-request shape. It does not simulate full application traffic, multi-request sessions or production data.
 - The WASKEL UI is static HTML/CSS/JS with a locally vendored D3 build; there is no Node build step, and assets are served from the application classpath.

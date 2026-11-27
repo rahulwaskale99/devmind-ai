@@ -42,6 +42,14 @@
         versions: [],
         plans: [],
         report: null,
+        runs: [],
+        runBundle: null,
+        certificate: null,
+        execPlanId: null,
+        execRunId: null,
+        execTimer: null,
+        highlightNodeIds: new Set(),
+        scenarioNodeCache: new Map(),
         arch: null,
         graphNodes: [],
         graphRawLinks: [],
@@ -252,6 +260,15 @@
         state.versions = [];
         state.plans = [];
         state.report = null;
+        state.runs = [];
+        state.runBundle = null;
+        state.certificate = null;
+        state.execPlanId = null;
+        state.execRunId = null;
+        state.highlightNodeIds = new Set();
+        state.scenarioNodeCache.clear();
+        clearTimeout(state.execTimer);
+        state.execTimer = null;
         state.inspectorHtml = '';
         state.view = 'ARCHITECTURE';
         syncViewChrome();
@@ -262,6 +279,7 @@
         $('node-search').value = '';
         $('tab-scenario').disabled = true;
         $('tab-report').disabled = true;
+        $('tab-execution').disabled = true;
         updateStats(null);
         showInspectorHtml('<div class="empty-panel"><h3>No node selected</h3>' +
             '<p>Click a node in the graph to inspect its file, line range, annotations, dependencies and evidence.</p></div>');
@@ -506,6 +524,7 @@
                 (where ? '\n' + where : '');
         });
         nodeSel.classed('selected', (d) => d.id === state.selectedNodeId);
+        nodeSel.classed('hit', (d) => state.highlightNodeIds.has(String(d.nodeId || d.id)));
         nodeSel.on('click', (event, d) => {
             if (event.defaultPrevented) return;
             handleNodeClick(d);
@@ -593,6 +612,8 @@
     function updateSelectionClass() {
         if (!nodeGroup) return;
         nodeGroup.selectAll('g.node').classed('selected', (d) => d.id === state.selectedNodeId);
+        nodeGroup.selectAll('g.node').classed('hit', (d) =>
+            state.highlightNodeIds.has(String(d.nodeId || d.id)));
     }
 
     function handleNodeClick(d) {
@@ -1038,6 +1059,7 @@
         $('tab-inspector').classList.toggle('active', tab === 'inspector');
         $('tab-scenario').classList.toggle('active', tab === 'scenario');
         $('tab-report').classList.toggle('active', tab === 'report');
+        $('tab-execution').classList.toggle('active', tab === 'execution');
         const body = $('inspector-body');
         if (tab === 'inspector') {
             body.innerHTML = state.inspectorHtml || '<div class="empty-panel"><h3>No node selected</h3></div>';
@@ -1045,6 +1067,8 @@
             renderScenarioPanel();
         } else if (tab === 'report') {
             renderReportPanel();
+        } else if (tab === 'execution') {
+            renderExecutionPanel();
         }
     }
 
@@ -1557,7 +1581,9 @@
     async function loadReport(planId) {
         const report = await request(repoPath('/replay/plans/' + planId + '/report'));
         state.report = report;
+        state.execPlanId = planId;
         $('tab-report').disabled = false;
+        $('tab-execution').disabled = false;
         setTab('report');
     }
 
@@ -1606,7 +1632,8 @@
             '<div class="report-summary">' + stat(summary.scenarios, 'Scenarios') + stat(summary.unchanged, 'Unchanged') +
             stat(summary.changed, 'Changed') + stat(summary.newFailures, 'New failures') +
             stat(summary.fixed, 'Fixed') + stat(summary.unknown, 'Unknown') + '</div>' +
-            '<div class="action-row"><button data-act="refresh-report">Refresh report</button></div>' +
+            '<div class="action-row"><button data-act="refresh-report">Refresh report</button>' +
+            '<button data-act="open-execution">Open execution</button></div>' +
             '<section class="section"><div class="section-title">Findings (' + report.findings.length + ')</div>' +
             (findings || '<div class="result-empty">No findings yet.</div>') + '</section>' +
             '<section class="section"><div class="section-title">Scenarios (' + report.scenarios.length + ')</div>' +
@@ -1629,8 +1656,315 @@
         body.querySelectorAll('[data-act]').forEach((button) => {
             if (button.dataset.act === 'refresh-report') {
                 button.addEventListener('click', () => safe(loadReport(report.planId)));
+            } else if (button.dataset.act === 'open-execution') {
+                button.addEventListener('click', () => safe(openExecution(report.planId)));
             }
         });
+    }
+
+    /* ----------------------------------------------------------- execution */
+
+    function isTerminalRun(status) {
+        return status === 'COMPLETED' || status === 'FAILED' || status === 'TIMED_OUT';
+    }
+
+    function statusChip(status) {
+        if (!status) return '';
+        let cls = '';
+        if (['PASSED', 'COMPLETED', 'EXECUTED', 'FIXED', 'AVAILABLE'].includes(status)) cls = ' good';
+        else if (['FAILED', 'ERROR', 'NEW_FAILURE'].includes(status)) cls = ' bad';
+        else if (['SKIPPED', 'TIMED_OUT', 'PARTIAL', 'CHANGED', 'UNKNOWN', 'NOT_EVALUATED',
+            'RUNNING', 'QUEUED'].includes(status)) cls = ' warn';
+        return '<span class="chip' + cls + '">' + esc(status) + '</span>';
+    }
+
+    function execStat(value, label) {
+        return '<div class="stat"><span>' + esc(String(value)) + '</span><label>' + esc(label) + '</label></div>';
+    }
+
+    async function openExecution(planId) {
+        if (!state.repo || state.repo.status !== 'READY') {
+            toast('A READY repository is required.');
+            return;
+        }
+        const target = planId || state.execPlanId || (state.report && state.report.planId);
+        if (!target) {
+            toast('Open or create a replay plan first.');
+            return;
+        }
+        if (target !== state.execPlanId) {
+            state.execPlanId = target;
+            state.runs = [];
+            state.runBundle = null;
+            state.certificate = null;
+            state.execRunId = null;
+            clearTimeout(state.execTimer);
+            state.execTimer = null;
+        }
+        $('tab-execution').disabled = false;
+        setTab('execution');
+        await refreshRuns();
+    }
+
+    async function refreshRuns() {
+        if (!state.execPlanId) {
+            renderExecutionPanel();
+            return;
+        }
+        try {
+            state.runs = (await request(repoPath('/replay/plans/' + state.execPlanId + '/runs'))) || [];
+        } catch (error) {
+            toast(error.message);
+        }
+        renderExecutionPanel();
+    }
+
+    async function startRun() {
+        if (!state.execPlanId) return;
+        const profile = $('exec-profile') ? $('exec-profile').value : 'FULL';
+        const raw = $('exec-exclusions') ? $('exec-exclusions').value.trim() : '';
+        const jsonFieldExclusions = raw
+            ? raw.split(',').map((field) => field.trim()).filter(Boolean) : [];
+        try {
+            const run = await request(repoPath('/replay/plans/' + state.execPlanId + '/runs'), {
+                method: 'POST',
+                json: { profile, jsonFieldExclusions }
+            });
+            state.certificate = null;
+            toast('Replay run queued.', true);
+            await refreshRuns();
+            await loadRun(run.id);
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    async function loadRun(runId) {
+        if (!state.execPlanId) return;
+        clearTimeout(state.execTimer);
+        state.execTimer = null;
+        state.execRunId = runId;
+        const base = repoPath('/replay/plans/' + state.execPlanId + '/runs/' + runId);
+        let detail;
+        try {
+            detail = await request(base);
+        } catch (error) {
+            if (state.execRunId === runId) toast(error.message);
+            return;
+        }
+        if (state.execRunId !== runId) return;
+        const wasActive = state.runBundle && !isTerminalRun(state.runBundle.run.status);
+        state.runBundle = detail;
+        if (isTerminalRun(detail.run.status)) {
+            if (!state.certificate || state.certificate.runId !== runId) {
+                try {
+                    state.certificate = await request(base + '/certificate');
+                } catch (error) {
+                    state.certificate = null;
+                }
+                if (state.execRunId !== runId) return;
+            }
+            if (wasActive) {
+                toast(detail.run.status === 'COMPLETED'
+                    ? 'Replay run completed.'
+                    : 'Replay run ended ' + detail.run.status + '.', detail.run.status === 'COMPLETED');
+            }
+            if (state.tab === 'execution') renderExecutionPanel();
+            safe(refreshPlans());
+            refreshReportQuietly();
+        } else {
+            if (state.tab === 'execution') renderExecutionPanel();
+            state.execTimer = setTimeout(() => safe(loadRun(runId)), 3000);
+        }
+    }
+
+    async function refreshReportQuietly() {
+        if (!state.execPlanId) return;
+        try {
+            state.report = await request(repoPath('/replay/plans/' + state.execPlanId + '/report'));
+            $('tab-report').disabled = false;
+        } catch (ignored) {
+            /* report refresh is best effort; the certificate stays authoritative */
+        }
+    }
+
+    async function highlightScenario(scenarioId) {
+        try {
+            let nodeIds = state.scenarioNodeCache.get(scenarioId);
+            if (!nodeIds) {
+                const detail = await request(repoPath('/scenarios/' + scenarioId));
+                nodeIds = new Set();
+                if (detail.scenario && detail.scenario.entryNodeId) nodeIds.add(detail.scenario.entryNodeId);
+                (detail.links || []).forEach((link) => nodeIds.add(link.nodeId));
+                state.scenarioNodeCache.set(scenarioId, nodeIds);
+            }
+            state.highlightNodeIds = new Set(nodeIds);
+            applyHighlight();
+            toast(nodeIds.size
+                ? 'Highlighted ' + nodeIds.size + ' node(s) linked to this scenario.'
+                : 'This scenario has no linked graph nodes yet.', nodeIds.size > 0);
+        } catch (error) {
+            toast(error.message);
+        }
+    }
+
+    function applyHighlight() {
+        if (!nodeGroup) return;
+        nodeGroup.selectAll('g.node')
+            .classed('hit', (d) => state.highlightNodeIds.has(String(d.nodeId || d.id)));
+    }
+
+    function renderExecutionPanel() {
+        const body = $('inspector-body');
+        if (!state.repo || state.repo.status !== 'READY' || !state.execPlanId) {
+            body.innerHTML = '<div class="empty-panel"><h3>No replay plan</h3>' +
+                '<p>Open or create a replay plan, then start a behaviour replay. Runs build both sides in disposable containers; nothing executes inside the server process.</p></div>';
+            return;
+        }
+        const report = state.report && state.report.planId === state.execPlanId ? state.report : null;
+        const title = report
+            ? esc(report.baseline.name) + ' → ' + esc(report.candidate.name)
+            : 'Replay plan ' + esc(String(state.execPlanId).slice(0, 8));
+        const active = state.runBundle && !isTerminalRun(state.runBundle.run.status);
+        const previousProfile = $('exec-profile') ? $('exec-profile').value : 'FULL';
+        const previousExclusions = $('exec-exclusions') ? $('exec-exclusions').value : '';
+
+        const runItems = state.runs.map((run) => {
+            const selected = state.runBundle && state.runBundle.run.id === run.id;
+            return '<div class="exec-result' + (selected ? ' active' : '') + '" data-run="' + esc(run.id) + '">' +
+                '<div class="row"><span class="name">' + esc(run.profile) + ' profile</span>' +
+                '<span>' + statusChip(run.evaluationStatus) + ' ' + statusChip(run.status) + '</span></div>' +
+                '<div class="meta">' + esc(String(run.id).slice(0, 8)) + ' · ' +
+                esc(run.errorCode || 'no error code') +
+                (run.createdAt ? ' · ' + esc(run.createdAt) : '') + '</div></div>';
+        }).join('');
+
+        body.innerHTML =
+            '<div class="panel-head">' + kindBadge('REPLAY') + '<h2>' + title + '</h2>' +
+            '<div class="qname">Executed evidence only · plan ' + esc(String(state.execPlanId).slice(0, 8)) +
+            '</div></div>' +
+            '<div class="inline-form">' +
+            '<select id="exec-profile" class="control small">' +
+            ['FULL', 'BUILD_AND_TESTS', 'BUILD_ONLY'].map((profile) =>
+                '<option' + (profile === previousProfile ? ' selected' : '') + '>' + profile + '</option>').join('') +
+            '</select>' +
+            '<input id="exec-exclusions" class="control" placeholder="Ignore JSON body fields (comma separated)" value="' +
+            esc(previousExclusions) + '">' +
+            '<button type="button" id="exec-start" class="primary small"' + (active ? ' disabled' : '') +
+            '>Start replay</button>' +
+            '<div class="muted" style="font-size:10px;line-height:1.5">Containers run non-root with a read-only root, capped CPU and memory, restricted networking, and are removed on success, failure or timeout. Only predefined stages execute; scenario payloads never become shell commands.</div>' +
+            '</div>' +
+            '<section class="section"><div class="section-title">Runs (' + state.runs.length + ')</div>' +
+            (runItems || '<div class="result-empty">No runs yet. A run builds both sides, executes selected tests and replays API scenarios.</div>') +
+            '</section>' +
+            (state.runBundle ? renderRunDetail(state.runBundle) : '') +
+            (state.certificate && state.runBundle && state.certificate.runId === state.runBundle.run.id
+                ? renderCertificate(state.certificate) : '');
+
+        if ($('exec-start')) $('exec-start').addEventListener('click', () => safe(startRun()));
+        body.querySelectorAll('[data-run]').forEach((item) => {
+            item.addEventListener('click', () => safe(loadRun(item.dataset.run)));
+        });
+        body.querySelectorAll('[data-exec-highlight]').forEach((button) => {
+            button.addEventListener('click', () => safe(highlightScenario(button.dataset.execHighlight)));
+        });
+        body.querySelectorAll('[data-exec-clear]').forEach((button) => {
+            button.addEventListener('click', () => {
+                state.highlightNodeIds = new Set();
+                applyHighlight();
+            });
+        });
+        body.querySelectorAll('[data-exec-load]').forEach((button) => {
+            button.addEventListener('click', () => safe(loadRun(button.dataset.execLoad)));
+        });
+    }
+
+    function renderRunDetail(bundle) {
+        const run = bundle.run;
+        const steps = (bundle.steps || []).map((step) =>
+            '<div class="exec-step"><div class="row"><span class="phase">' + esc(step.side) + ' · ' +
+            esc(step.phase) + '</span><span>' + statusChip(step.status) + '</span></div>' +
+            '<div class="meta">' + (step.exitCode == null ? 'exit –' : 'exit ' + step.exitCode) +
+            ' · ' + (step.durationMs == null ? '–' : step.durationMs + ' ms') +
+            (step.detail ? ' · ' + esc(step.detail) : '') + '</div>' +
+            (step.log ? '<details><summary>Log evidence</summary><pre>' + esc(step.log) + '</pre></details>' : '') +
+            '</div>').join('');
+        const results = (bundle.scenarioResults || []).map((result) =>
+            '<div class="exec-result"><div class="row"><span class="name">' + esc(result.scenarioName) + '</span>' +
+            '<span>' + statusChip(result.outcome) + (result.comparison ? ' ' + statusChip(result.comparison) : '') +
+            '</span></div>' +
+            '<div class="meta">' + esc(result.side) +
+            ' · HTTP ' + (result.httpStatus == null ? '–' : result.httpStatus) +
+            ' · ' + (result.durationMs == null ? '–' : result.durationMs + ' ms') +
+            (result.errorCode ? ' · ' + esc(result.errorCode) : '') +
+            (result.detail ? ' · ' + esc(result.detail) : '') + '</div>' +
+            '<div class="actions"><button class="ghost small" data-exec-highlight="' + esc(result.scenarioId) +
+            '">Highlight in graph</button></div></div>').join('');
+        const invariants = (bundle.invariantResults || []).map((item) =>
+            '<div class="exec-result"><div class="row"><span class="name">' + esc(item.invariantName) +
+            '</span>' + statusChip(item.status) + '</div><div class="meta">' + esc(item.side) + ' · ' +
+            esc(item.scenarioName) + (item.detail ? ' · ' + esc(item.detail) : '') + '</div></div>').join('');
+
+        return '<section class="section"><div class="section-title">Run detail</div>' +
+            '<div class="report-summary">' + execStat(run.profile, 'Profile') + execStat(run.status, 'Run') +
+            execStat(run.evaluationStatus, 'Evaluation') + '</div>' +
+            (run.errorCode ? '<div class="finding" style="--fc:#f87171"><div class="title">' + esc(run.errorCode) +
+                '</div><div class="detail">' + esc(run.errorMessage || '') + '</div></div>' : '') +
+            (steps || '<div class="result-empty">No steps recorded yet.</div>') +
+            (results ? '<div class="section-title" style="margin-top:10px">Scenario outcomes</div>' + results : '') +
+            (invariants ? '<div class="section-title" style="margin-top:10px">Invariants</div>' + invariants : '') +
+            (run.jsonFieldExclusions && run.jsonFieldExclusions.length
+                ? '<div class="muted" style="font-size:10px;margin-top:6px">Body fields ignored: ' +
+                    esc(run.jsonFieldExclusions.join(', ')) + '</div>'
+                : '') +
+            '</section>';
+    }
+
+    function execList(title, items, cls) {
+        const rows = (items || []).map((item) =>
+            '<div' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(item) + '</div>').join('');
+        return '<div class="muted" style="font-size:10px;margin-top:8px">' + esc(title) + '</div>' +
+            (rows ? '<div class="exec-list">' + rows + '</div>' : '<div class="result-empty">None.</div>');
+    }
+
+    function renderCertificate(cert) {
+        const env = cert.environment || {};
+        const envRows = [
+            ['Profile', env.profile], ['Image', env.image], ['Network', env.networkMode],
+            ['User', env.containerUser], ['CPUs', env.cpus], ['Memory', env.memory],
+            ['PIDs', env.pidsLimit], ['Root read-only', env.rootFilesystemReadOnly ? 'yes' : 'no'],
+            ['Ignored fields', (env.jsonFieldExclusions || []).join(', ') || 'none']
+        ].map((pair) => '<dt>' + esc(pair[0]) + '</dt><dd>' + esc(String(pair[1])) + '</dd>').join('');
+        const source = (ref) => ref
+            ? esc(ref.originalFilename) + ' · ' + ref.sizeBytes + ' B · sha256 ' + esc(ref.sha256)
+            : 'missing';
+        const tests = (cert.testResults || []).map((test) =>
+            '<div class="exec-result"><div class="row"><span class="name">' + esc(test.side) + ' tests</span>' +
+            statusChip(test.status) + '</div>' +
+            (test.detail ? '<div class="meta">' + esc(test.detail) + '</div>' : '') + '</div>').join('');
+        const invariants = (cert.invariants || []).map((item) =>
+            '<div class="exec-result"><div class="row"><span class="name">' + esc(item.invariantName) +
+            '</span>' + statusChip(item.status) + '</div><div class="meta">' + esc(item.side) + ' · ' +
+            esc(item.scenarioName) + (item.detail ? ' · ' + esc(item.detail) : '') + '</div></div>').join('');
+
+        return '<section class="section"><div class="section-title">Replay certificate</div>' +
+            '<div class="report-summary">' + execStat(cert.status, 'Run') +
+            execStat(cert.evaluationStatus, 'Evaluation') +
+            execStat((cert.executedScenarios || []).length, 'Executed') + '</div>' +
+            '<div class="exec-list" style="margin-top:6px"><div>Baseline: ' + source(cert.baselineSource) +
+            '</div><div>Candidate: ' + source(cert.candidateSource) + '</div></div>' +
+            execList('Executed scenarios', cert.executedScenarios, 'good') +
+            execList('Unverified scenarios (never executed)', cert.unverifiedScenarios, 'warn') +
+            execList('Behaviour differences', cert.behaviourDifferences) +
+            execList('New failures', cert.newFailures, 'bad') +
+            execList('Fixes', cert.fixes, 'good') +
+            execList('Execution errors', cert.executionErrors, 'bad') +
+            (tests ? '<div class="section-title" style="margin-top:10px">Test results</div>' + tests : '') +
+            (invariants ? '<div class="section-title" style="margin-top:10px">Invariant results</div>' + invariants : '') +
+            '<div class="section-title" style="margin-top:10px">Environment</div><dl class="exec-env">' + envRows + '</dl>' +
+            execList('Limitations', cert.limitations) +
+            '<div class="action-row"><button data-exec-load="' + esc(cert.runId) + '">Reload run</button>' +
+            '<button data-exec-clear="true">Clear graph highlight</button></div></section>';
     }
 
     /* -------------------------------------------------------- interactions */
@@ -1819,6 +2153,7 @@
         $('tab-inspector').addEventListener('click', () => setTab('inspector'));
         $('tab-scenario').addEventListener('click', () => setTab('scenario'));
         $('tab-report').addEventListener('click', () => setTab('report'));
+        $('tab-execution').addEventListener('click', () => setTab('execution'));
 
         bindInspectorActions();
         window.addEventListener('resize', () => { /* simulation keeps relative positions */ });

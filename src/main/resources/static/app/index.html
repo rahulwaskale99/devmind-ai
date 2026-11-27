@@ -144,6 +144,7 @@
             <button type="button" id="tab-inspector" class="active">Inspector</button>
             <button type="button" id="tab-scenario" disabled>Scenario</button>
             <button type="button" id="tab-report" disabled>Replay report</button>
+            <button type="button" id="tab-execution" disabled>Execution</button>
         </div>
         <div id="inspector-body" class="panel-body">
             <div class="empty-panel">
@@ -156,7 +157,7 @@
 
     <footer class="statusbar">
         <span id="status-left">Evidence-backed graph. Unresolved symbols are omitted, never guessed.</span>
-        <span id="status-right">Replay records and compares evidence only; no repository code is executed.</span>
+        <span id="status-right">Execution runs in disposable containers; the certificate lists what ran and what remains unknown.</span>
     </footer>
 </div>
 

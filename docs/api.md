@@ -484,7 +484,7 @@ curl -i -X POST "$BASE_URL/api/v1/repositories/$REPO/scenarios/$SCENARIO/links" 
 
 ## Replay foundation
 
-Replay stores baseline/candidate versions, builds a plan from scenarios that already have captured evidence, records candidate outcomes, and reports evidence-only comparisons. **No repository code is executed.** The default execution engine is unavailable, so every report states `executionAvailable: false` and `executionStatus: NOT_EVALUATED`.
+Replay stores baseline/candidate versions, builds a plan from scenarios that already have captured evidence, records candidate outcomes, and reports evidence-only comparisons. When isolated execution is enabled (`EXECUTION_ENABLED=true` plus a reachable Docker daemon and the `maven`/`curl` images), a plan can also be **executed** so comparisons come from real runs and a Change Replay Certificate is produced. Otherwise reports state `executionAvailable: false`, `executionStatus: NOT_EVALUATED`, and starting a run is rejected with `EXECUTION_DISABLED`.
 
 ### Versions and plans
 
@@ -513,7 +513,32 @@ curl -sS "$BASE_URL/api/v1/repositories/$REPO/replay/plans/$PLAN/report" \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
-Comparisons are: `UNKNOWN` when either side is missing, unknown or skipped; `FIXED` when only the candidate passes; `NEW_FAILURE` when only the baseline passes; `UNCHANGED` when both outcomes match; otherwise `CHANGED`. The report returns `planId`, `status`, `executionAvailable`, `executionStatus`, `baseline`, `candidate`, a `summary` (`scenarios`, `unchanged`, `changed`, `newFailures`, `fixed`, `unknown`), per-scenario results, `findings` (`CHANGED_BEHAVIOUR`, `NEW_FAILURE`, `FIXED`, `AWAITING_EVIDENCE` with severities) and `limitations` stating that evidence only was compared and no code was executed.
+Comparisons are: `UNKNOWN` when either side is missing, unknown or skipped; `FIXED` when only the candidate passes; `NEW_FAILURE` when only the baseline passes; `UNCHANGED` when both outcomes match; otherwise `CHANGED`. The report returns `planId`, `status`, `executionAvailable`, `executionStatus`, `baseline`, `candidate`, a `summary` (`scenarios`, `unchanged`, `changed`, `newFailures`, `fixed`, `unknown`), per-scenario results, `findings` (`CHANGED_BEHAVIOUR`, `NEW_FAILURE`, `FIXED`, `AWAITING_EVIDENCE` with severities) and `limitations`. When execution is disabled the limitations state that evidence only was compared and no code was executed.
+
+### Isolated execution runs
+
+Runs live under a plan and execute in disposable Docker containers, never inside the Spring process. Uploaded source is treated as untrusted: containers run non-root with a read-only root filesystem, dropped capabilities, `no-new-privileges`, capped CPUs/memory/PIDs, a size-limited `noexec` `/tmp`, and no Docker socket. Repository source is mounted read-only; only a per-run work directory and Maven cache are writable. Containers are labelled and removed after success, failure or timeout, and stale labelled containers/networks are swept at startup.
+
+```bash
+curl -i -X POST "$BASE_URL/api/v1/repositories/$REPO/replay/plans/$PLAN/runs" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"profile":"FULL","jsonFieldExclusions":["limit"]}'
+
+curl -sS "$BASE_URL/api/v1/repositories/$REPO/replay/plans/$PLAN/runs" \
+  -H "Authorization: Bearer $TOKEN" | jq .
+
+curl -sS "$BASE_URL/api/v1/repositories/$REPO/replay/plans/$PLAN/runs/$RUN" \
+  -H "Authorization: Bearer $TOKEN" | jq .
+
+curl -sS "$BASE_URL/api/v1/repositories/$REPO/replay/plans/$PLAN/runs/$RUN/certificate" \
+  -H "Authorization: Bearer $TOKEN" | jq .
+```
+
+`POST` returns `202` with a `RunSummary` (`id`, `planId`, `status`, `evaluationStatus`, `profile`, `errorCode`, `errorMessage`, `jsonFieldExclusions`, `startedAt`, `finishedAt`, `createdAt`). Profiles are `FULL` (build, selected tests, serve, API replay), `BUILD_AND_TESTS` and `BUILD_ONLY`; only predefined stages execute, and scenario payloads are never turned into shell commands. `jsonFieldExclusions` (max 20) names JSON body fields or dot paths ignored when comparing responses. One run per plan may be active at a time (`EXECUTION_RUN_CONFLICT`, `409`).
+
+Run detail returns `{ "run": {...}, "steps": [{ "side", "versionId", "phase", "status", "exitCode", "durationMs", "detail", "log" }], "scenarioResults": [{ "scenarioId", "scenarioName", "side", "outcome", "comparison", "httpStatus", "responseBody", "durationMs", "detail", "errorCode" }], "invariantResults": [...] }`. Sides are `BASELINE`/`CANDIDATE`; phases `PREPARE`, `BUILD`, `TEST`, `SERVE`, `REQUEST`, `CLEANUP`; step statuses `PENDING`, `RUNNING`, `PASSED`, `FAILED`, `SKIPPED`, `TIMED_OUT`. Run status is `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED` (baseline build failed) or `TIMED_OUT`. Evaluation status is `EXECUTED` only when every expected execution was attempted without timing out; `PARTIAL` when the candidate was not built, a side timed out or a scenario was never attempted; `NOT_EVALUATED` when the baseline could not be built.
+
+The **Change Replay Certificate** (`GET .../certificate`) returns `runId`, `planId`, `status`, `evaluationStatus`, `generatedAt`, `baseline`/`candidate` version refs, `baselineSource`/`candidateSource` (`originalFilename`, `sizeBytes`, `sha256`), `environment` (profile, image, network mode, container user, CPUs, memory, PIDs limit, read-only root, ignored fields), `scenarioResults`, `testResults`, `executedScenarios`, `unverifiedScenarios` (scenarios never executed, each with a reason such as `SERVE_FAILED: ...`), `behaviourDifferences`, `newFailures`, `fixes`, `invariants`, `executionErrors` and `limitations`. A scenario only appears in `executedScenarios` when a real execution produced a `PASSED`, `FAILED` or `ERROR` outcome; unexecuted scenarios are never reported as passing.
 
 ## WASKEL UI
 
@@ -529,7 +554,7 @@ API errors use `application/problem+json` and a `code` extension.
 | `401` | `UNAUTHORIZED`, `INVALID_CREDENTIALS` |
 | `403` | `FORBIDDEN` |
 | `404` | `NOT_FOUND` |
-| `409` | `DUPLICATE_EMAIL`, `DUPLICATE_DOCUMENT`, `DATA_CONFLICT`, `REPOSITORY_NOT_READY` |
+| `409` | `DUPLICATE_EMAIL`, `DUPLICATE_DOCUMENT`, `DATA_CONFLICT`, `REPOSITORY_NOT_READY`, `EXECUTION_DISABLED`, `EXECUTION_RUN_CONFLICT` |
 | `413` | `FILE_TOO_LARGE` |
 | `429` | `RATE_LIMIT_EXCEEDED` |
 | `502` | `AI_PROVIDER_ERROR` |
