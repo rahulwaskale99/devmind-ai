@@ -741,3 +741,85 @@ pre.source {
 .link.active, .link.selected-link { stroke-opacity: 0.95; }
 .link.dim { opacity: 0.08; }
 .link.kind-off { opacity: 0.04; }
+
+.flow-lane-bg {
+    fill: rgba(148, 163, 184, 0.028);
+    stroke: rgba(148, 163, 184, 0.11);
+    stroke-width: 1;
+}
+.flow-lane-title {
+    fill: var(--lc);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+}
+.flow-lane-count {
+    fill: var(--faint);
+    font-family: var(--mono);
+    font-size: 9px;
+}
+.card-node { cursor: pointer; }
+.card-node .card-shell {
+    fill: #11161d;
+    stroke: #27313e;
+    stroke-width: 1;
+    filter: drop-shadow(0 7px 12px rgba(0, 0, 0, 0.22));
+    transition: fill 150ms ease, stroke 150ms ease, filter 150ms ease;
+}
+.card-node:hover .card-shell,
+.card-node.focus .card-shell {
+    fill: #151c25;
+    stroke: var(--nc);
+    filter: drop-shadow(0 8px 17px rgba(0, 0, 0, 0.3));
+}
+.card-node.selected .card-shell {
+    fill: #17212a;
+    stroke: var(--nc);
+    stroke-width: 1.7;
+}
+.card-node.hit .card-shell { stroke: var(--amber); stroke-width: 1.7; }
+.card-kind {
+    fill: var(--nc);
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 650;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+.card-title {
+    fill: #e5eaf0;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 650;
+}
+.card-subtitle {
+    fill: #8b97a8;
+    font-family: var(--mono);
+    font-size: 9.5px;
+}
+.card-source {
+    fill: #66727f;
+    font-family: var(--mono);
+    font-size: 9px;
+}
+.card-badge {
+    fill: #8b97a8;
+    font-family: var(--mono);
+    font-size: 9px;
+}
+.card-type-package .card-shell {
+    fill: rgba(167, 139, 250, 0.035);
+    stroke: rgba(167, 139, 250, 0.22);
+    stroke-dasharray: 5 4;
+    filter: none;
+}
+.card-type-package:hover .card-shell,
+.card-type-package.focus .card-shell,
+.card-type-package.selected .card-shell {
+    fill: rgba(167, 139, 250, 0.075);
+    stroke: rgba(167, 139, 250, 0.72);
+    stroke-dasharray: none;
+}
+.card-type-package .card-title { font-size: 12.5px; }
+.card-type-type .card-shell { fill: #121920; }
+.card-link { transition: opacity 150ms ease, stroke-opacity 150ms ease; }

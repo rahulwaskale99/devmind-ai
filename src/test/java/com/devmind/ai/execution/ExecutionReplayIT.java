@@ -148,7 +148,7 @@ class ExecutionReplayIT {
         JsonNode legacyCertificate = getJson(token, runsUrl(tenant, planId) + "/" + runId + "/certificate");
         assertThat(legacyCertificate.get("environment").get("networkMode").asText()).isEqualTo("internal");
         assertThat(legacyCertificate.get("environment").get("image").asText()).isEqualTo("legacy-image");
-        assertThat(legacyCertificate.get("environment").get("buildsOffline").isNull()).isTrue();
+        assertThat(legacyCertificate.get("environment").get("buildsOffline")).isNull();
         assertThat(textValues(legacyCertificate.get("limitations")))
                 .anyMatch(limitation -> limitation.contains("predates immutable environment snapshots"));
 

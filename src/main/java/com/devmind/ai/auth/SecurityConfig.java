@@ -57,6 +57,7 @@ public class SecurityConfig {
                                 "/api/v1/auth/**",
                                 "/",
                                 "/index.html",
+                                "/app",
                                 "/app/**",
                                 "/favicon.ico",
                                 "/actuator/health",

@@ -27,6 +27,8 @@ import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.forwardedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -81,6 +83,16 @@ class DevMindApplicationIT {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DUPLICATE_DOCUMENT"));
+    }
+
+    @Test
+    void servesArchitectureUiAtAppRoot() throws Exception {
+        mockMvc.perform(get("/app/"))
+                .andExpect(status().isOk())
+                .andExpect(forwardedUrl("/app/index.html"));
+        mockMvc.perform(get("/app/index.html"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("WASKEL - Architecture Intelligence")));
     }
 
     @Test

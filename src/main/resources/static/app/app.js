@@ -6,7 +6,7 @@
     const KIND_COLORS = {
         CLASS: '#2dd4bf', INTERFACE: '#22d3ee', ENUM: '#60a5fa', RECORD: '#818cf8',
         ANNOTATION: '#c084fc', PACKAGE: '#a78bfa', FILE: '#94a3b8', METHOD: '#7dd3fc',
-        CONSTRUCTOR: '#67e8f9', API_ENDPOINT: '#fb923c', DATABASE_TABLE: '#f472b6'
+        CONSTRUCTOR: '#67e8f9', API_ENDPOINT: '#fb923c', DATABASE_TABLE: '#f472b6', TYPE: '#2dd4bf'
     };
     const EDGE_COLORS = {
         CALLS: '#2dd4bf', DEPENDS_ON: '#a78bfa', EXTENDS: '#fb923c', IMPLEMENTS: '#fb923c',
@@ -65,11 +65,23 @@
     const KIND_LABELS = {
         CLASS: 'Class', INTERFACE: 'Interface', ENUM: 'Enum', RECORD: 'Record',
         ANNOTATION: 'Annotation', PACKAGE: 'Package', FILE: 'File', METHOD: 'Method',
-        CONSTRUCTOR: 'Constructor', API_ENDPOINT: 'API', DATABASE_TABLE: 'Table'
+        CONSTRUCTOR: 'Constructor', API_ENDPOINT: 'API', DATABASE_TABLE: 'Table', TYPE: 'Type'
     };
+    const FLOW_STAGES = [
+        { name: 'HTTP entry', color: '#fb923c' },
+        { name: 'Controller', color: '#22d3ee' },
+        { name: 'Validation', color: '#fbbf24' },
+        { name: 'Service', color: '#2dd4bf' },
+        { name: 'Policy', color: '#60a5fa' },
+        { name: 'Repository', color: '#a78bfa' },
+        { name: 'Entity', color: '#818cf8' },
+        { name: 'Database', color: '#f472b6' },
+        { name: 'Supporting', color: '#94a3b8' }
+    ];
 
     let zoom = null;
     let rootGroup = null;
+    let laneGroup = null;
     let linkGroup = null;
     let nodeGroup = null;
     let backdropRect = null;
@@ -487,6 +499,7 @@
             .attr('fill', 'url(#dot-grid)');
 
         rootGroup = svg.append('g');
+        laneGroup = rootGroup.append('g').attr('class', 'lanes');
         linkGroup = rootGroup.append('g').attr('class', 'links');
         nodeGroup = rootGroup.append('g').attr('class', 'nodes');
         zoom = d3.zoom().scaleExtent([0.08, 5]).on('zoom', (event) => {
@@ -508,6 +521,7 @@
         state.adjacency = new Map();
         state.fitPending = false;
         clearTimeout(state.fitTimer);
+        if (laneGroup) laneGroup.selectAll('*').remove();
         if (nodeGroup) nodeGroup.selectAll('*').remove();
         if (linkGroup) linkGroup.selectAll('*').remove();
         svg.classed('labels-all', false);
@@ -606,6 +620,7 @@
         clearTimeout(state.fitTimer);
         state.fitPending = options.fit !== false;
         state.userAdjusted = false;
+        if (laneGroup) laneGroup.selectAll('*').remove();
 
         const nodeMap = new Map(nodes.map((node) => [String(node.id), node]));
         const drawLinks = links
@@ -720,7 +735,7 @@
         const charge = nodes.length > 260 ? -60 : -210;
         const distance = options.linkDistance || (state.view === 'ARCHITECTURE' ? 95 : 78);
         const layered = !options.freeform &&
-            (state.view === 'FLOW' || state.view === 'CALLS' || state.view === 'IMPACT');
+            (state.view === 'CALLS' || state.view === 'IMPACT');
         if (layered) layoutLayered(nodes);
         state.simulation = d3.forceSimulation(nodes)
             .force('link', d3.forceLink(drawLinks).id((d) => d.id)
@@ -759,6 +774,252 @@
                 fitGraph(true);
             }, 2400);
         }
+    }
+
+    function cardLinkPath(link) {
+        const source = link.source;
+        const target = link.target;
+        if (!source || !target) return '';
+        const sy = source.y + source.h / 2;
+        const ty = target.y + target.h / 2;
+        if (Math.abs(source.x - target.x) < 12) {
+            const forward = ty >= sy;
+            const sx = source.x + source.w / 2;
+            const tx = target.x + target.w / 2;
+            const startY = forward ? source.y + source.h : source.y;
+            const endY = forward ? target.y : target.y + target.h;
+            const bend = Math.max(28, Math.abs(endY - startY) * 0.42);
+            return 'M' + sx + ',' + startY + ' C' + sx + ',' + (startY + (forward ? bend : -bend)) +
+                ' ' + tx + ',' + (endY - (forward ? bend : -bend)) + ' ' + tx + ',' + endY;
+        }
+        const forward = target.x > source.x;
+        const sx = forward ? source.x + source.w : source.x;
+        const tx = forward ? target.x : target.x + target.w;
+        const bend = Math.max(38, Math.abs(tx - sx) * 0.46);
+        return 'M' + sx + ',' + sy + ' C' + (sx + (forward ? bend : -bend)) + ',' + sy +
+            ' ' + (tx - (forward ? bend : -bend)) + ',' + ty + ' ' + tx + ',' + ty;
+    }
+
+    function setCardGraph(nodes, links, options = {}) {
+        state.graphNodes = nodes;
+        state.graphRawLinks = links;
+        const empty = $('graph-empty');
+        if (!nodes.length) {
+            renderEmptyGraph(options.emptyText || 'No nodes for this view.');
+            showBanner(options.banner || '');
+            return;
+        }
+        empty.classList.add('hidden');
+        showBanner(options.banner || '');
+        if (state.simulation) state.simulation.stop();
+        state.simulation = null;
+        clearTimeout(state.fitTimer);
+        state.fitPending = false;
+        state.userAdjusted = false;
+        svg.classed('labels-all', false);
+
+        const nodeMap = new Map(nodes.map((node) => [String(node.id), node]));
+        const drawLinks = links
+            .filter((link) => nodeMap.has(String(link.source)) && nodeMap.has(String(link.target)))
+            .map((link) => Object.assign({}, link, {
+                source: nodeMap.get(String(link.source)),
+                target: nodeMap.get(String(link.target))
+            }));
+        const adjacency = new Map();
+        const connect = (from, to) => {
+            const key = String(from);
+            if (!adjacency.has(key)) adjacency.set(key, new Set());
+            adjacency.get(key).add(String(to));
+        };
+        drawLinks.forEach((link) => {
+            connect(link.source.id, link.target.id);
+            connect(link.target.id, link.source.id);
+        });
+        nodes.forEach((node) => {
+            if (node.parentId) connect(node.parentId, node.id);
+        });
+        state.adjacency = adjacency;
+
+        laneGroup.selectAll('*').remove();
+        linkGroup.selectAll('*').remove();
+        nodeGroup.selectAll('*').remove();
+
+        const lanes = options.lanes || [];
+        laneGroup.selectAll('g.flow-lane').data(lanes, (d) => d.name).join('g')
+            .attr('class', 'flow-lane')
+            .style('--lc', (d) => d.color)
+            .attr('transform', (d) => 'translate(' + d.x + ',' + d.y + ')')
+            .call((group) => {
+                group.append('rect').attr('class', 'flow-lane-bg')
+                    .attr('width', (d) => d.w).attr('height', (d) => d.h).attr('rx', 10);
+                group.append('text').attr('class', 'flow-lane-title')
+                    .attr('x', 13).attr('y', 23).text((d) => d.name);
+                group.append('text').attr('class', 'flow-lane-count')
+                    .attr('x', 13).attr('y', 39).text((d) => d.count + (d.count === 1 ? ' node' : ' nodes'));
+            });
+
+        const linkSel = linkGroup.selectAll('path.link').data(drawLinks, (d) => d.id).join('path')
+            .attr('class', (d) => 'link card-link' + (d.weak ? ' weak' : ''))
+            .attr('fill', 'none')
+            .attr('stroke', (d) => EDGE_COLORS[d.kind] || '#4b5563')
+            .attr('stroke-width', (d) => 1.15 + Math.min(1.8, Math.sqrt(d.weight || 1) * 0.45))
+            .attr('stroke-opacity', 0.62)
+            .attr('marker-end', (d) => 'url(#arrow-' + (EDGE_COLORS[d.kind] ? d.kind : 'default') + ')')
+            .attr('d', cardLinkPath);
+        linkSel.append('title').text((d) => {
+            const where = d.filePath ? '\n' + d.filePath + (d.lineNumber ? ':' + d.lineNumber : '') : '';
+            return d.kind + (d.weight ? ' ×' + d.weight : '') +
+                (d.resolution ? ' · ' + d.resolution : '') + where +
+                (d.evidence ? '\n' + d.evidence : '');
+        });
+
+        const nodeSel = nodeGroup.selectAll('g.node').data(nodes, (d) => d.id).join((enter) => {
+            const group = enter.append('g').attr('class', (d) =>
+                'node card-node card-type-' + (d.cardType || 'flow'));
+            group.append('rect').attr('class', 'card-shell');
+            group.append('rect').attr('class', 'card-accent');
+            group.append('text').attr('class', 'card-kind');
+            group.append('text').attr('class', 'card-title');
+            group.append('text').attr('class', 'card-subtitle');
+            group.append('text').attr('class', 'card-source');
+            group.append('text').attr('class', 'card-badge');
+            group.append('title');
+            return group;
+        })
+            .attr('data-kind', (d) => d.kind)
+            .style('--nc', (d) => KIND_COLORS[d.kind] || '#8b97a8')
+            .attr('transform', (d) => 'translate(' + d.x + ',' + d.y + ')');
+
+        nodeSel.select('.card-shell')
+            .attr('x', 0).attr('y', 0)
+            .attr('width', (d) => d.w).attr('height', (d) => d.h)
+            .attr('rx', (d) => d.cardType === 'package' ? 12 : 9);
+        nodeSel.select('.card-accent')
+            .attr('x', 0).attr('y', 0).attr('width', 4)
+            .attr('height', (d) => d.h).attr('rx', 3)
+            .attr('fill', (d) => KIND_COLORS[d.kind] || '#8b97a8');
+        nodeSel.select('.card-kind')
+            .attr('x', 14).attr('y', (d) => d.h <= 84 ? 15 : 18)
+            .text((d) => KIND_LABELS[d.kind] || d.kind);
+        nodeSel.select('.card-title')
+            .attr('x', 14).attr('y', (d) => d.h <= 84 ? 37 : 44)
+            .text((d) => truncate(d.cardTitle || displayName(d), d.cardType === 'package' ? 40 : 31));
+        nodeSel.select('.card-subtitle')
+            .attr('x', 14).attr('y', (d) => d.h <= 84 ? 54 : 64)
+            .text((d) => truncate(d.cardSubtitle || d.signature || d.qualifiedName || '', 42));
+        nodeSel.select('.card-source')
+            .attr('x', 14).attr('y', (d) => d.h - 11)
+            .text((d) => truncate(d.cardSource || (d.filePath ? d.filePath +
+                (d.startLine ? ':' + d.startLine : '') : ''), 43));
+        nodeSel.select('.card-source').style('display', (d) =>
+            d.cardSource || d.filePath ? null : 'none');
+        nodeSel.select('.card-badge')
+            .attr('x', (d) => d.w - 12)
+            .attr('y', (d) => d.h <= 84 ? 15 : 18)
+            .attr('text-anchor', 'end')
+            .text((d) => d.badge || '')
+            .style('display', (d) => d.badge ? null : 'none');
+        nodeSel.select('title').text((d) => (d.qualifiedName ? d.qualifiedName + '\n' : '') +
+            (d.filePath ? d.filePath + (d.startLine ? ':' + d.startLine : '') : ''));
+        nodeSel.on('click', (event, d) => {
+            if (event.defaultPrevented) return;
+            handleNodeClick(d);
+        });
+        nodeSel.on('mouseenter', (event, d) => emphasizeNode(d.id));
+        nodeSel.on('mouseleave', clearEmphasis);
+
+        applySelectionState();
+        applyKindFilter();
+        renderLegend(nodes);
+        fitGraph(true);
+    }
+
+    function flowStageIndex(node, incoming, outgoing, entityTypes) {
+        const summary = node.summary || node;
+        const text = [summary.qualifiedName, summary.name, summary.signature].filter(Boolean).join(' ');
+        if (summary.kind === 'API_ENDPOINT') return 0;
+        if (summary.kind === 'DATABASE_TABLE') return 7;
+        if (/Validat|Constraint/.test(text)) return 2;
+        if (/Controller/.test(text)) return 1;
+        if (/Policy|DailyLimit/.test(text)) return 4;
+        if (/Repository|Dao|Store/.test(text)) return 5;
+        if (/Service/.test(text)) return 3;
+        if ((outgoing.get(String(node.id)) || []).some((edge) => edge.kind === 'MAPS_TO_TABLE')) return 6;
+        if ((summary.kind === 'METHOD' || summary.kind === 'CONSTRUCTOR') && summary.qualifiedName) {
+            const parts = summary.qualifiedName.split('.');
+            if (entityTypes.has(parts[parts.length - 2])) return 6;
+        }
+        if ((incoming.get(String(node.id)) || []).some((edge) => edge.kind === 'HANDLED_BY')) return 1;
+        if ((incoming.get(String(node.id)) || []).some((edge) => edge.kind === 'ACCESSES_ENTITY')) return 5;
+        if ((outgoing.get(String(node.id)) || []).some((edge) => edge.kind === 'ACCESSES_ENTITY')) return 3;
+        return 8;
+    }
+
+    function layoutFlowCards(nodes, links) {
+        const incoming = new Map();
+        const outgoing = new Map();
+        const record = (map, key, edge) => {
+            const id = String(key);
+            if (!map.has(id)) map.set(id, []);
+            map.get(id).push(edge);
+        };
+        links.forEach((edge) => {
+            record(outgoing, edge.source, edge);
+            record(incoming, edge.target, edge);
+        });
+        const groups = new Map();
+        const entityTypes = new Set(nodes
+            .filter((node) => (outgoing.get(String(node.id)) || []).some((edge) => edge.kind === 'MAPS_TO_TABLE'))
+            .map((node) => node.name));
+        nodes.forEach((node) => {
+            node.stageIndex = flowStageIndex(node, incoming, outgoing, entityTypes);
+            node.stage = FLOW_STAGES[node.stageIndex].name;
+            if (!groups.has(node.stageIndex)) groups.set(node.stageIndex, []);
+            groups.get(node.stageIndex).push(node);
+        });
+        const cardW = 232;
+        const cardH = 112;
+        const lanes = [];
+        [...groups.keys()].sort((a, b) => a - b).forEach((stageIndex, column) => {
+            const stage = FLOW_STAGES[stageIndex];
+            const entries = groups.get(stageIndex).slice().sort((a, b) =>
+                (a.depth || 0) - (b.depth || 0) || String(a.name).localeCompare(String(b.name)));
+            const laneX = 24 + column * 264;
+            const laneY = 58;
+            lanes.push({
+                name: stage.name, color: stage.color, x: laneX, y: laneY,
+                w: cardW + 24, h: Math.max(76, 50 + entries.length * (cardH + 14)), count: entries.length
+            });
+            entries.forEach((node, row) => {
+                node.x = laneX + 12;
+                node.y = laneY + 30 + row * (cardH + 14);
+                node.w = cardW;
+                node.h = cardH;
+                node.cardType = 'flow';
+                node.cardTitle = node.name;
+                node.cardSubtitle = node.signature || node.qualifiedName;
+                node.cardSource = node.filePath ? node.filePath + (node.startLine ? ':' + node.startLine : '') : '';
+                node.badge = Number.isFinite(node.depth) ? 'depth ' + node.depth : '';
+            });
+        });
+        return lanes;
+    }
+
+    function layoutPickerCards(nodes) {
+        const cardW = 228;
+        const cardH = 104;
+        const columns = Math.max(1, Math.min(4, Math.floor((width() - 48) / (cardW + 18))));
+        nodes.forEach((node, index) => {
+            node.x = 24 + (index % columns) * (cardW + 18);
+            node.y = 72 + Math.floor(index / columns) * (cardH + 16);
+            node.w = cardW;
+            node.h = cardH;
+            node.cardType = 'picker';
+            node.cardTitle = node.name;
+            node.cardSubtitle = node.qualifiedName || node.signature;
+            node.cardSource = node.filePath ? node.filePath + (node.startLine ? ':' + node.startLine : '') : '';
+            node.badge = node.summary && node.summary.httpMethod ? node.summary.httpMethod : '';
+        });
     }
 
     function layoutLayered(nodes) {
@@ -965,8 +1226,7 @@
         });
         $('group-select').style.display = state.view === 'ARCHITECTURE' ? '' : 'none';
         $('depth-select').style.display =
-            (state.view === 'CALLS' || state.view === 'IMPACT' || state.view === 'FLOW') ? '' : 'none';
-    }
+            (state.view === 'CALLS' || state.view === 'IMPACT' || state.view === 'FLOW') ? '' : 'none';    }
 
     function setView(view) {
         state.view = view;
@@ -980,6 +1240,7 @@
             return;
         }
         if (state.view === 'ARCHITECTURE') return renderArchitecture(fit);
+        if (state.view === 'SERVICE_MAP') return renderServiceMap();
         if (state.view === 'CALLS') return renderTraversal('CALLS');
         if (state.view === 'IMPACT') return renderTraversal('IMPACT');
         if (state.view === 'FLOW') {
@@ -1053,6 +1314,128 @@
             banner: '<strong>' + esc(label) + '</strong> · ' + arch.nodeCount + ' nodes · ' +
                 arch.edgeCount + ' edges' + esc(note)
         });
+    }
+
+    async function renderServiceMap() {
+        try {
+            const [packages, types] = await Promise.all([
+                request(repoPath('/graph/architecture?groupBy=PACKAGE')),
+                request(repoPath('/graph/architecture?groupBy=TYPE'))
+            ]);
+            state.arch = types;
+            if (!types.nodes || !types.nodes.length) {
+                renderEmptyGraph('This repository produced no type nodes for a service map.');
+                return;
+            }
+            const packageNodes = [];
+            const packageByName = new Map();
+            (packages.nodes || []).forEach((item) => {
+                const node = {
+                    id: item.id,
+                    kind: 'PACKAGE',
+                    name: item.name,
+                    qualifiedName: item.qualifiedName,
+                    filePath: item.filePath,
+                    typeCount: 0,
+                    methodCount: 0,
+                    testCount: 0,
+                    arch: item,
+                    group: true,
+                    members: []
+                };
+                packageNodes.push(node);
+                packageByName.set(item.name, node);
+            });
+            const typeNodes = [];
+            (types.nodes || []).forEach((item) => {
+                const packageName = item.packageName || '(default)';
+                let parent = packageByName.get(packageName);
+                if (!parent) {
+                    parent = {
+                        id: 'package:' + packageName,
+                        kind: 'PACKAGE',
+                        name: packageName,
+                        qualifiedName: packageName,
+                        typeCount: 0,
+                        methodCount: 0,
+                        testCount: 0,
+                        group: true,
+                        members: [],
+                        synthetic: true
+                    };
+                    packageByName.set(packageName, parent);
+                    packageNodes.push(parent);
+                }
+                const node = {
+                    id: item.id,
+                    nodeId: item.nodeId || item.id,
+                    kind: item.kind,
+                    name: item.name,
+                    qualifiedName: item.qualifiedName,
+                    filePath: item.filePath,
+                    startLine: item.startLine,
+                    methodCount: item.methodCount,
+                    testCount: item.testCount,
+                    parentId: parent.id,
+                    cardType: 'type',
+                    cardTitle: item.name,
+                    cardSubtitle: item.methodCount + (item.methodCount === 1 ? ' method' : ' methods'),
+                    badge: item.testCount > 0 ? 'test' : ''
+                };
+                parent.members.push(node);
+                parent.typeCount += 1;
+                parent.methodCount += item.methodCount;
+                parent.testCount += item.testCount;
+                typeNodes.push(node);
+            });
+
+            const packageW = 332;
+            const typeW = 308;
+            const typeH = 72;
+            const columns = Math.max(1, Math.min(4, Math.floor((width() - 40) / (packageW + 24))));
+            const columnHeights = Array(columns).fill(24);
+            packageNodes.sort((a, b) => a.name.localeCompare(b.name));
+            packageNodes.forEach((node) => {
+                node.members.sort((a, b) => a.name.localeCompare(b.name));
+                node.h = Math.max(88, 58 + node.members.length * (typeH + 8) + 12);
+                let column = 0;
+                for (let index = 1; index < columns; index++) {
+                    if (columnHeights[index] < columnHeights[column]) column = index;
+                }
+                node.x = 24 + column * (packageW + 24);
+                node.y = columnHeights[column];
+                node.w = packageW;
+                node.cardType = 'package';
+                node.cardTitle = node.name;
+                node.cardSubtitle = node.typeCount + ' types · ' + node.methodCount + ' methods';
+                node.badge = node.testCount > 0 ? node.testCount + ' tests' : '';
+                node.members.forEach((member, index) => {
+                    member.x = node.x + 12;
+                    member.y = node.y + 58 + index * (typeH + 8);
+                    member.w = typeW;
+                    member.h = typeH;
+                });
+                columnHeights[column] = node.y + node.h + 24;
+            });
+
+            const links = (packages.edges || []).map((edge) => ({
+                id: edge.sourceId + '|' + edge.targetId + '|' + edge.kind,
+                source: edge.sourceId,
+                target: edge.targetId,
+                kind: edge.kind,
+                weight: edge.weight,
+                filePath: edge.filePath,
+                lineNumber: edge.lineNumber,
+                evidence: edge.evidence
+            }));
+            setCardGraph(packageNodes.concat(typeNodes), links, {
+                fit: true,
+                banner: '<strong>Service map</strong> · ' + packageNodes.length + ' packages · ' +
+                    typeNodes.length + ' types · ' + links.length + ' cross-package dependencies'
+            });
+        } catch (error) {
+            renderEmptyGraph(error.message);
+        }
     }
 
     async function nodeSummary(nodeId) {
@@ -1138,9 +1521,11 @@
             const items = page.content || [];
             state.flowPicker = true;
             state.flowRoot = null;
+            state.view = 'FLOW';
+            syncViewChrome();
             if (!items.length) {
                 renderEmptyGraph('No API_ENDPOINT nodes were found. Spring @RequestMapping handlers are required.');
-                showBanner('<strong>API flow</strong> · no endpoints detected');
+                showBanner('<strong>Request flow</strong> · no endpoints detected');
                 return;
             }
             const nodes = items.map((item) => ({
@@ -1148,14 +1533,16 @@
                 nodeId: item.id,
                 kind: 'API_ENDPOINT',
                 name: (item.httpMethod || '') + ' ' + (item.route || item.name),
+                qualifiedName: item.qualifiedName,
+                signature: item.signature,
+                filePath: item.filePath,
+                startLine: item.startLine,
                 summary: item
             }));
-            nodes.forEach((node) => {
-                node.r = radiusFor(node) + 1.5;
-            });
-            setGraph(nodes, [], {
+            layoutPickerCards(nodes);
+            setCardGraph(nodes, [], {
                 fit: true,
-                banner: '<strong>API flow</strong> · select an endpoint to trace Controller → Service → Repository → Entity'
+                banner: '<strong>Request flow</strong> · select an endpoint to trace Controller → Service → Repository → Entity'
             });
         } catch (error) {
             renderEmptyGraph(error.message);
@@ -1163,7 +1550,10 @@
     }
 
     async function renderFlow(root) {
+        state.flowRoot = root;
         state.flowPicker = false;
+        state.view = 'FLOW';
+        syncViewChrome();
         const depth = Number($('depth-select').value);
         try {
             const result = await request(repoPath('/graph/api-flows/' + root.id + '?depth=' + depth));
@@ -1179,13 +1569,14 @@
                     kind: summary.kind,
                     name: summary.name,
                     qualifiedName: summary.qualifiedName,
+                    signature: summary.signature,
                     filePath: summary.filePath,
+                    startLine: summary.startLine,
                     summary
                 }, extra || {}));
             };
-            push(root, { focal: true });
+            push(root, { focal: true, depth: 0 });
             (result.nodes || []).forEach((entry) => push(entry.node, { depth: entry.depth }));
-            nodes.forEach((node) => { node.r = radiusFor(node); });
             const links = (result.edges || []).map((edge) => ({
                 id: edge.id,
                 source: edge.sourceNodeId,
@@ -1196,6 +1587,7 @@
                 lineNumber: edge.lineNumber,
                 evidence: edge.evidence
             }));
+            const lanes = layoutFlowCards(nodes, links);
             const resolutions = new Map();
             links.forEach((link) => {
                 const key = link.resolution || 'UNSPECIFIED';
@@ -1203,13 +1595,12 @@
             });
             const breakdown = Array.from(resolutions.entries())
                 .map(([key, count]) => esc(key) + ' ' + count).join(' · ');
-            setGraph(nodes, links, {
+            setCardGraph(nodes, links, {
                 fit: true,
+                lanes,
                 banner: '<strong>' + esc(root.name) + '</strong> · ' + result.nodes.length +
-                    ' downstream nodes · ' + result.edges.length + ' edges · ' + breakdown
+                    ' downstream nodes · ' + result.edges.length + ' evidence edges · ' + breakdown
             });
-            state.view = 'FLOW';
-            syncViewChrome();
             renderFlowPanel(root, result);
         } catch (error) {
             renderEmptyGraph(error.message);
@@ -2458,8 +2849,8 @@
             safe(renderArchitecture(true));
         });
         $('depth-select').addEventListener('change', () => {
-            if (state.view !== 'ARCHITECTURE' && state.view !== 'FLOW') safe(renderView(false));
-            else if (state.view === 'FLOW' && state.flowRoot) safe(renderFlow(state.flowRoot));
+            if (state.view === 'FLOW' && state.flowRoot) safe(renderFlow(state.flowRoot));
+            else if (state.view === 'CALLS' || state.view === 'IMPACT') safe(renderView(false));
         });
         const zoomBy = (factor) => {
             state.userAdjusted = true;
