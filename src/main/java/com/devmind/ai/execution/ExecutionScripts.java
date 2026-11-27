@@ -25,7 +25,9 @@ public final class ExecutionScripts {
 
     public static String build() {
         return "set -eu\n"
-                + "cp -a " + SOURCE_DIR + "/. " + WORK_DIR + "/\n"
+                // The work directory is owned by the host user, so archive-mode
+                // cp -a cannot preserve its times; a plain recursive copy can.
+                + "cp -R " + SOURCE_DIR + "/. " + WORK_DIR + "/\n"
                 + MAVEN + " -DskipTests package\n"
                 + "exec " + MAVEN + " test -Dtest='" + WARMUP_SELECTOR
                 + "' -Dsurefire.failIfNoSpecifiedTests=false";
