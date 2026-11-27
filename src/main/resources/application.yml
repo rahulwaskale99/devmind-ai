@@ -1,0 +1,74 @@
+spring:
+  application:
+    name: devmind-ai
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/devmind}
+    username: ${DB_USERNAME:devmind}
+    password: ${DB_PASSWORD:devmind}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+  jackson:
+    default-property-inclusion: non_null
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+devmind:
+  security:
+    jwt-secret: ${JWT_SECRET:devmind-local-development-secret-change-before-production}
+    token-ttl: ${JWT_TTL:24h}
+  ingestion:
+    chunk-size: ${CHUNK_SIZE:1200}
+    chunk-overlap: ${CHUNK_OVERLAP:200}
+    embedding-batch-size: ${EMBEDDING_BATCH_SIZE:32}
+    max-file-size: ${MAX_FILE_SIZE:5242880}
+  ai:
+    provider: ${AI_PROVIDER:local}
+    openai:
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
+      api-key: ${OPENAI_API_KEY:}
+      embedding-model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
+      chat-model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
+      connect-timeout: ${AI_CONNECT_TIMEOUT:3s}
+      read-timeout: ${AI_READ_TIMEOUT:30s}
+      max-attempts: ${AI_MAX_ATTEMPTS:3}
+      retry-delay: ${AI_RETRY_DELAY:250ms}
+      max-output-tokens: ${AI_MAX_OUTPUT_TOKENS:1024}
+    local-embedding-dimensions: ${LOCAL_EMBEDDING_DIMENSIONS:1536}
+  retrieval:
+    top-k: ${RETRIEVAL_TOP_K:5}
+    minimum-score: ${RETRIEVAL_MINIMUM_SCORE:0.05}
+    maximum-context-characters: ${MAX_CONTEXT_CHARACTERS:12000}
+  chat:
+    daily-request-limit: ${DAILY_REQUEST_LIMIT:50}
+
+logging:
+  level:
+    com.devmind.ai: INFO

@@ -1,0 +1,61 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-devmind}"
+      POSTGRES_USER: "${DB_USERNAME:-devmind}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:-devmind}"
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - devmind-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+    environment:
+      SERVER_PORT: "8080"
+      DB_URL: "jdbc:postgresql://db:5432/${POSTGRES_DB:-devmind}"
+      DB_USERNAME: "${DB_USERNAME:-devmind}"
+      DB_PASSWORD: "${DB_PASSWORD:-devmind}"
+      JWT_SECRET: "${JWT_SECRET:-devmind-local-development-secret-change-before-production}"
+      JWT_TTL: "${JWT_TTL:-24h}"
+      CHUNK_SIZE: "${CHUNK_SIZE:-1200}"
+      CHUNK_OVERLAP: "${CHUNK_OVERLAP:-200}"
+      EMBEDDING_BATCH_SIZE: "${EMBEDDING_BATCH_SIZE:-32}"
+      MAX_FILE_SIZE: "${MAX_FILE_SIZE:-5242880}"
+      AI_PROVIDER: "${AI_PROVIDER:-local}"
+      OPENAI_BASE_URL: "${OPENAI_BASE_URL:-https://api.openai.com/v1}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENAI_EMBEDDING_MODEL: "${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}"
+      OPENAI_CHAT_MODEL: "${OPENAI_CHAT_MODEL:-gpt-4o-mini}"
+      AI_CONNECT_TIMEOUT: "${AI_CONNECT_TIMEOUT:-3s}"
+      AI_READ_TIMEOUT: "${AI_READ_TIMEOUT:-30s}"
+      AI_MAX_ATTEMPTS: "${AI_MAX_ATTEMPTS:-3}"
+      AI_RETRY_DELAY: "${AI_RETRY_DELAY:-250ms}"
+      AI_MAX_OUTPUT_TOKENS: "${AI_MAX_OUTPUT_TOKENS:-1024}"
+      LOCAL_EMBEDDING_DIMENSIONS: "${LOCAL_EMBEDDING_DIMENSIONS:-1536}"
+      RETRIEVAL_TOP_K: "${RETRIEVAL_TOP_K:-5}"
+      RETRIEVAL_MINIMUM_SCORE: "${RETRIEVAL_MINIMUM_SCORE:-0.05}"
+      MAX_CONTEXT_CHARACTERS: "${MAX_CONTEXT_CHARACTERS:-12000}"
+      DAILY_REQUEST_LIMIT: "${DAILY_REQUEST_LIMIT:-50}"
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 45s
+
+volumes:
+  devmind-pgdata:

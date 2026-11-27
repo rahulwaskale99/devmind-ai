@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: devmind
+          POSTGRES_USER: devmind
+          POSTGRES_PASSWORD: devmind
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U devmind -d devmind"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/devmind
+      DB_USERNAME: devmind
+      DB_PASSWORD: devmind
+      JWT_SECRET: ci-only-development-secret-not-for-deployment
+      AI_PROVIDER: local
+      LOCAL_EMBEDDING_DIMENSIONS: "1536"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Run Maven verify
+        run: ./mvnw -B verify
