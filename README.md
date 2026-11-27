@@ -144,15 +144,16 @@ The executable JAR still requires a reachable pgvector database. `./mvnw -B test
 
 Verified locally on 2026-11-27:
 
-- `./mvnw -B test`: **33 tests passed**, no failures or errors (includes the Phase 2 graph and replay unit tests).
+- `./mvnw -B test`: **75 tests passed**, no failures or errors (includes the Phase 2 graph and replay unit tests, plus the Phase 3 execution unit tests for Docker flags, workspace extraction, script generation, curl parsing, body diffing and the orchestrator).
 - `./mvnw -B -DskipITs verify`: **build successful**, producing `target/devmind-ai-0.1.0.jar`.
 
-Verified in GitHub Actions on 2026-11-27 (Phase 2 commit `bf58604`):
+Verified in GitHub Actions on 2026-11-27 (Phase 3 commit `e53fc14`, [run 46004697998](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46004697998)):
 
-- `./mvnw -B verify`: **41 tests passed** — 33 unit tests and 8 Testcontainers integration tests (2 application, 2 repository intelligence, 4 architecture intelligence) — with no failures or errors.
-- Flyway applied V1–V4 to PostgreSQL 16 with pgvector, JPA schema validation passed, and the end-to-end flows succeeded: ZIP upload and analysis, graph queries, architecture groupings, cycle detection, scenario capture, replay planning, candidate recording and the evidence-only report.
+- `./mvnw -B verify`: **86 tests passed** — 75 unit tests and 11 Testcontainers integration tests (2 application, 2 repository intelligence, 4 architecture intelligence, 3 execution replay) — with no failures or errors.
+- Flyway applied V1–V6 to PostgreSQL 16 with pgvector, JPA schema validation passed, and the end-to-end flows succeeded: ZIP upload and analysis, graph queries, architecture groupings, cycle detection, scenario capture, replay planning, candidate recording and the evidence-only report, plus Docker-isolated baseline/candidate builds, selected Maven test execution, HTTP replay, regression detection (failed test and changed JSON body), certificate generation, field exclusions, build failure, serve failure and test timeout handling, and container cleanup.
+- The execution integration tests ran against the GitHub-hosted Docker daemon: both sides built in `maven:3.9-eclipse-temurin-21` containers, the candidate was served on a per-run internal network, requests were replayed with `curlimages/curl`, every managed container and network was removed afterwards, and the certificate recorded the real hashes and logs.
 
-Docker was not installed on the preparation machine, so the Docker image, Compose stack and Testcontainers suites were **not run locally**; CI provided the Docker daemon and pgvector service. The first Phase 2 CI runs caught three defects that local unit tests could not: `Instant` parameters that pgjdbc cannot infer, a JPA parent insert that was flushed after its JDBC children, and a phantom `(default)` package in the PACKAGE view. All three are fixed above.
+Docker was not installed on the preparation machine, so the Docker image, Compose stack and Testcontainers suites were **not run locally**; CI provided the Docker daemon and pgvector service. CI runs caught defects the local suite could not: in Phase 2, `Instant` parameters that pgjdbc cannot infer, a JPA parent insert flushed after its JDBC children, and a phantom `(default)` package in the PACKAGE view; in Phase 3, a constructor `ExecutionWorkspaceFactory` needed `@Autowired` outside its package, the VERIFIES query used a non-existent `n.test` column instead of `n.is_test`, `cp -a` could not preserve times as the unprivileged user, and the offline test run needed a real plan-selected test to warm the Surefire provider. All are fixed above.
 
 ## WASKEL architecture intelligence
 
