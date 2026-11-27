@@ -60,7 +60,7 @@ public class RepositoryIngestionService {
                 extracted.javaFileCount()
         );
         transactionTemplate.executeWithoutResult(status -> {
-            projectRepository.save(project);
+            projectRepository.saveAndFlush(project);
             fileRepository.insertAll(project.getId(), extracted.files());
             eventPublisher.publishEvent(new RepositoryUploadedEvent(project.getId()));
         });
