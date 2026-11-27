@@ -49,18 +49,31 @@
         execRunId: null,
         execTimer: null,
         highlightNodeIds: new Set(),
+        hiddenKinds: new Set(),
         scenarioNodeCache: new Map(),
         arch: null,
         graphNodes: [],
         graphRawLinks: [],
+        adjacency: new Map(),
         simulation: null,
+        fitPending: false,
+        userAdjusted: false,
+        fitTimer: null,
         pollTimer: null
+    };
+
+    const KIND_LABELS = {
+        CLASS: 'Class', INTERFACE: 'Interface', ENUM: 'Enum', RECORD: 'Record',
+        ANNOTATION: 'Annotation', PACKAGE: 'Package', FILE: 'File', METHOD: 'Method',
+        CONSTRUCTOR: 'Constructor', API_ENDPOINT: 'API', DATABASE_TABLE: 'Table'
     };
 
     let zoom = null;
     let rootGroup = null;
     let linkGroup = null;
     let nodeGroup = null;
+    let backdropRect = null;
+    let resizeTimer = null;
     let searchTimer = null;
     let toastTimer = null;
 
@@ -266,6 +279,7 @@
         state.execPlanId = null;
         state.execRunId = null;
         state.highlightNodeIds = new Set();
+        state.hiddenKinds = new Set();
         state.scenarioNodeCache.clear();
         clearTimeout(state.execTimer);
         state.execTimer = null;
@@ -420,25 +434,65 @@
     const width = () => $('graph').clientWidth || 900;
     const height = () => $('graph').clientHeight || 600;
 
+    function shade(hex, amount) {
+        const value = parseInt(String(hex).replace('#', ''), 16);
+        const channel = (shift) => Math.max(0, Math.min(255,
+            ((value >> shift) & 255) + Math.round(255 * amount)));
+        return '#' + [channel(16), channel(8), channel(0)]
+            .map((part) => part.toString(16).padStart(2, '0')).join('');
+    }
+
     function initGraph() {
         svg.selectAll('*').remove();
         const defs = svg.append('defs');
-        defs.append('marker')
-            .attr('id', 'arrow')
+
+        const paint = defs.append('pattern')
+            .attr('id', 'dot-grid')
+            .attr('width', 26)
+            .attr('height', 26)
+            .attr('patternUnits', 'userSpaceOnUse');
+        paint.append('circle').attr('cx', 1.2).attr('cy', 1.2).attr('r', 1.1).attr('fill', '#1d2632');
+
+        Object.entries(KIND_COLORS).forEach(([kind, color]) => {
+            const gradient = defs.append('radialGradient')
+                .attr('id', 'nodefill-' + kind)
+                .attr('cx', '35%')
+                .attr('cy', '28%')
+                .attr('r', '82%');
+            gradient.append('stop').attr('offset', '0%').attr('stop-color', shade(color, 0.34));
+            gradient.append('stop').attr('offset', '55%').attr('stop-color', color);
+            gradient.append('stop').attr('offset', '100%').attr('stop-color', shade(color, -0.4));
+        });
+
+        const marker = (id, color) => defs.append('marker')
+            .attr('id', id)
             .attr('viewBox', '0 -4 8 8')
-            .attr('refX', 14)
+            .attr('refX', 7)
             .attr('refY', 0)
-            .attr('markerWidth', 6)
-            .attr('markerHeight', 6)
+            .attr('markerWidth', 6.5)
+            .attr('markerHeight', 6.5)
             .attr('orient', 'auto')
             .append('path')
             .attr('d', 'M0,-3L7,0L0,3')
-            .attr('fill', '#4b5563');
+            .attr('fill', color);
+        Object.entries(EDGE_COLORS).forEach(([kind, color]) => marker('arrow-' + kind, color));
+        marker('arrow-default', '#4b5563');
+
+        backdropRect = svg.append('rect')
+            .attr('class', 'graph-backdrop')
+            .attr('x', 0)
+            .attr('y', 0)
+            .attr('width', width())
+            .attr('height', height())
+            .attr('fill', 'url(#dot-grid)');
+
         rootGroup = svg.append('g');
         linkGroup = rootGroup.append('g').attr('class', 'links');
         nodeGroup = rootGroup.append('g').attr('class', 'nodes');
-        zoom = d3.zoom().scaleExtent([0.1, 4]).on('zoom', (event) => {
+        zoom = d3.zoom().scaleExtent([0.08, 5]).on('zoom', (event) => {
             rootGroup.attr('transform', event.transform);
+            svg.classed('zoomed-out', event.transform.k < 0.55);
+            if (event.sourceEvent) state.userAdjusted = true;
         });
         svg.call(zoom).on('dblclick.zoom', null);
         svg.call(zoom.transform, d3.zoomIdentity);
@@ -451,8 +505,13 @@
         }
         state.graphNodes = [];
         state.graphRawLinks = [];
+        state.adjacency = new Map();
+        state.fitPending = false;
+        clearTimeout(state.fitTimer);
         if (nodeGroup) nodeGroup.selectAll('*').remove();
         if (linkGroup) linkGroup.selectAll('*').remove();
+        svg.classed('labels-all', false);
+        $('legend').classList.add('hidden');
         const el = $('graph-empty');
         el.textContent = message;
         el.classList.remove('hidden');
@@ -482,6 +541,56 @@
         return 6;
     }
 
+    function nodeFill(kind) {
+        return KIND_COLORS[kind] ? 'url(#nodefill-' + kind + ')' : '#8b97a8';
+    }
+
+    function isTestNode(node) {
+        return node.testCount > 0 || Boolean(node.summary && node.summary.test);
+    }
+
+    function shortPackageNames(nodes) {
+        const names = nodes.filter((node) => node.kind === 'PACKAGE' && node.name).map((node) => node.name);
+        if (new Set(names).size < 2) return;
+        let prefix = names[0];
+        names.forEach((name) => {
+            while (prefix && !name.startsWith(prefix)) prefix = prefix.slice(0, -1);
+        });
+        const cut = prefix.lastIndexOf('.');
+        if (cut <= 0) return;
+        const common = prefix.slice(0, cut + 1);
+        nodes.forEach((node) => {
+            if (node.kind !== 'PACKAGE' || !node.name || !node.name.startsWith(common)) return;
+            const short = node.name.slice(common.length);
+            if (short) node.short = short;
+        });
+    }
+
+    function displayName(node) {
+        return node.short || node.name;
+    }
+
+    function linkPath(link) {
+        const source = link.source;
+        const target = link.target;
+        if (!source || !target || ![source.x, source.y, target.x, target.y].every(Number.isFinite)) {
+            return '';
+        }
+        const dx = target.x - source.x;
+        const dy = target.y - source.y;
+        const distance = Math.hypot(dx, dy) || 1;
+        const ux = dx / distance;
+        const uy = dy / distance;
+        const x1 = source.x + ux * ((source.r || 6) + 1);
+        const y1 = source.y + uy * ((source.r || 6) + 1);
+        const x2 = target.x - ux * ((target.r || 6) + 6);
+        const y2 = target.y - uy * ((target.r || 6) + 6);
+        const bend = Math.min(34, distance * 0.16) * (link.bend || 1);
+        const mx = (x1 + x2) / 2 - uy * bend;
+        const my = (y1 + y2) / 2 + ux * bend;
+        return 'M' + x1 + ',' + y1 + ' Q' + mx + ',' + my + ' ' + x2 + ',' + y2;
+    }
+
     function setGraph(nodes, links, options = {}) {
         state.graphNodes = nodes;
         state.graphRawLinks = links;
@@ -494,28 +603,72 @@
         el.classList.add('hidden');
         showBanner(options.banner || '');
         if (state.simulation) state.simulation.stop();
+        clearTimeout(state.fitTimer);
+        state.fitPending = options.fit !== false;
+        state.userAdjusted = false;
 
-        const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+        const nodeMap = new Map(nodes.map((node) => [String(node.id), node]));
         const drawLinks = links
             .filter((link) => nodeMap.has(String(link.source)) && nodeMap.has(String(link.target)))
-            .map((link) => Object.assign({}, link));
+            .map((link) => {
+                const copy = Object.assign({}, link);
+                copy.bend = String(link.source) < String(link.target) ? 1 : -1;
+                return copy;
+            });
+
+        const adjacency = new Map();
+        const degree = new Map();
+        const connect = (from, to) => {
+            const key = String(from);
+            if (!adjacency.has(key)) adjacency.set(key, new Set());
+            adjacency.get(key).add(String(to));
+            degree.set(key, (degree.get(key) || 0) + 1);
+        };
+        drawLinks.forEach((link) => {
+            connect(link.source, link.target);
+            connect(link.target, link.source);
+        });
+        state.adjacency = adjacency;
+
+        nodes.forEach((node) => {
+            const bump = node.focal ? 0 : Math.min(4, Math.sqrt(degree.get(String(node.id)) || 0) * 0.8);
+            node.r = (node.r || radiusFor(node)) + bump;
+            node.label = null;
+        });
+        svg.classed('labels-all', false);
+        shortPackageNames(nodes);
 
         const nodeSel = nodeGroup.selectAll('g.node')
             .data(nodes, (d) => d.id)
             .join((enter) => {
                 const g = enter.append('g').attr('class', 'node');
-                g.append('circle');
+                g.append('circle').attr('class', 'node-halo');
+                g.append('circle').attr('class', 'node-dot');
+                g.append('circle').attr('class', 'node-ring');
                 g.append('text').attr('class', 'node-label');
                 return g;
-            });
-        nodeSel.select('circle')
+            })
+            .attr('data-kind', (d) => d.kind)
+            .style('--nc', (d) => KIND_COLORS[d.kind] || '#8b97a8');
+
+        nodeSel.select('.node-halo')
+            .attr('r', (d) => d.r + 4.5)
+            .attr('fill', (d) => KIND_COLORS[d.kind] || '#8b97a8');
+        nodeSel.select('.node-dot')
             .attr('r', (d) => d.r)
-            .attr('fill', (d) => KIND_COLORS[d.kind] || '#8b97a8')
-            .attr('stroke', '#0b0e13')
-            .attr('stroke-width', 1.4);
-        nodeSel.select('text')
-            .text((d) => truncate(d.name, nodes.length > 160 ? 14 : 22))
-            .attr('x', (d) => d.r + 4)
+            .attr('fill', (d) => nodeFill(d.kind))
+            .attr('stroke', (d) => shade(KIND_COLORS[d.kind] || '#8b97a8', -0.45))
+            .attr('stroke-width', 1.2);
+        nodeSel.select('.node-ring')
+            .attr('r', (d) => d.r + 3.4)
+            .attr('fill', 'none')
+            .attr('stroke', 'rgba(74, 222, 128, 0.75)')
+            .attr('stroke-width', 1.1)
+            .attr('stroke-dasharray', '2 3')
+            .style('display', (d) => (isTestNode(d) ? null : 'none'));
+        nodeSel.select('.node-label')
+            .text((d) => truncate(displayName(d), nodes.length > 220 ? 12 : 24))
+            .attr('x', (d) => d.r + 5)
             .attr('y', 3);
         nodeSel.selectAll('title').remove();
         nodeSel.append('title').text((d) => {
@@ -523,12 +676,12 @@
             return d.name + (d.qualifiedName && d.qualifiedName !== d.name ? '\n' + d.qualifiedName : '') +
                 (where ? '\n' + where : '');
         });
-        nodeSel.classed('selected', (d) => d.id === state.selectedNodeId);
-        nodeSel.classed('hit', (d) => state.highlightNodeIds.has(String(d.nodeId || d.id)));
         nodeSel.on('click', (event, d) => {
             if (event.defaultPrevented) return;
             handleNodeClick(d);
         });
+        nodeSel.on('mouseenter', (event, d) => emphasizeNode(d.id));
+        nodeSel.on('mouseleave', clearEmphasis);
         nodeSel.call(d3.drag()
             .on('start', (event, d) => {
                 if (!event.active) state.simulation.alphaTarget(0.25).restart();
@@ -547,13 +700,15 @@
                 }
             }));
 
-        const linkSel = linkGroup.selectAll('line.link')
+        const linkSel = linkGroup.selectAll('path.link')
             .data(drawLinks, (d) => d.id || (d.source + '|' + d.target + '|' + d.kind))
-            .join('line')
-            .attr('class', 'link')
+            .join('path')
+            .attr('class', (d) => 'link' + (d.weak ? ' weak' : ''))
+            .attr('fill', 'none')
             .attr('stroke', (d) => EDGE_COLORS[d.kind] || '#4b5563')
-            .attr('stroke-width', (d) => 0.6 + Math.min(3.2, Math.sqrt(d.weight || 1) * 1.05))
-            .attr('stroke-opacity', (d) => (d.weak ? 0.25 : 0.55));
+            .attr('stroke-width', (d) => 0.9 + Math.min(2.4, Math.sqrt(d.weight || 1) * 0.85))
+            .attr('stroke-opacity', (d) => (d.weak ? 0.22 : 0.5))
+            .attr('marker-end', (d) => 'url(#arrow-' + (EDGE_COLORS[d.kind] ? d.kind : 'default') + ')');
         linkSel.selectAll('title').remove();
         linkSel.append('title').text((d) => {
             const evidence = d.evidence ? '\n' + d.evidence : '';
@@ -562,58 +717,230 @@
             return d.kind + (d.weight ? ' ×' + d.weight : '') + resolution + where + evidence;
         });
 
-        const charge = nodes.length > 260 ? -55 : -170;
-        const distance = options.linkDistance || (state.view === 'ARCHITECTURE' ? 85 : 70);
+        const charge = nodes.length > 260 ? -60 : -210;
+        const distance = options.linkDistance || (state.view === 'ARCHITECTURE' ? 95 : 78);
+        const layered = !options.freeform &&
+            (state.view === 'FLOW' || state.view === 'CALLS' || state.view === 'IMPACT');
+        if (layered) layoutLayered(nodes);
         state.simulation = d3.forceSimulation(nodes)
             .force('link', d3.forceLink(drawLinks).id((d) => d.id)
                 .distance(distance)
                 .strength(drawLinks.length > 900 ? 0.2 : 0.45))
-            .force('charge', d3.forceManyBody().strength(charge).distanceMax(520))
-            .force('collide', d3.forceCollide().radius((d) => d.r + 4))
+            .force('charge', d3.forceManyBody().strength(charge).distanceMax(560))
+            .force('collide', d3.forceCollide().radius((d) => d.r + 9))
             .force('x', d3.forceX(width() / 2).strength(0.05))
             .force('y', d3.forceY(height() / 2).strength(0.06))
-            .alphaDecay(0.035);
+            .alphaDecay(0.05);
         state.simulation.on('tick', () => {
-            linkSel
-                .attr('x1', (d) => d.source.x)
-                .attr('y1', (d) => d.source.y)
-                .attr('x2', (d) => d.target.x)
-                .attr('y2', (d) => d.target.y);
+            linkSel.attr('d', linkPath);
             nodeSel.attr('transform', (d) => 'translate(' + d.x + ',' + d.y + ')');
         });
-        if (options.fit !== false) {
-            setTimeout(() => fitGraph(), 750);
+        state.simulation.on('end', () => {
+            layoutLabels();
+            if (state.fitPending) {
+                state.fitPending = false;
+                fitGraph(true);
+            }
+        });
+        linkSel.attr('d', linkPath);
+        nodeSel.attr('transform', (d) => 'translate(' + d.x + ',' + d.y + ')');
+        applySelectionState();
+        applyKindFilter();
+        renderLegend(nodes);
+        if (layered) {
+            state.fitPending = false;
+            layoutLabels();
+            fitGraph(true);
+        } else if (state.fitPending) {
+            state.fitTimer = setTimeout(() => {
+                if (!state.fitPending) return;
+                state.fitPending = false;
+                layoutLabels();
+                fitGraph(true);
+            }, 2400);
         }
     }
 
-    function fitGraph() {
+    function layoutLayered(nodes) {
+        const groups = new Map();
+        nodes.forEach((node) => {
+            const depth = Number.isFinite(node.depth) ? node.depth : 0;
+            if (!groups.has(depth)) groups.set(depth, []);
+            groups.get(depth).push(node);
+        });
+        const depths = [...groups.keys()].sort((a, b) => a - b);
+        const vertical = state.view === 'FLOW';
+        const gap = 30;
+        depths.forEach((depth, column) => {
+            const entries = groups.get(depth).slice().sort((a, b) =>
+                (b.r - a.r) || String(a.name).localeCompare(String(b.name)));
+            const span = entries.reduce((sum, node) => sum + node.r * 2 + gap, 0);
+            let offset = (vertical ? width() : height()) / 2 - span / 2;
+            const step = vertical
+                ? (depths.length > 1 ? Math.min(140, 680 / (depths.length - 1)) : 0)
+                : (depths.length > 1 ? Math.min(210, 780 / (depths.length - 1)) : 0);
+            entries.forEach((node) => {
+                if (vertical) {
+                    node.fx = offset + node.r;
+                    node.fy = 70 + column * step;
+                } else {
+                    node.fx = 120 + column * step;
+                    node.fy = offset + node.r;
+                }
+                offset += node.r * 2 + gap;
+            });
+        });
+    }
+
+    function layoutLabels() {
+        if (!nodeGroup) return;
         const nodes = state.graphNodes;
-        if (!nodes.length) return;
-        const xs = nodes.map((n) => n.x).filter(Number.isFinite);
-        const ys = nodes.map((n) => n.y).filter(Number.isFinite);
-        if (!xs.length || !ys.length) return;
-        const minX = Math.min.apply(null, xs);
-        const maxX = Math.max.apply(null, xs);
-        const minY = Math.min.apply(null, ys);
-        const maxY = Math.max.apply(null, ys);
+        if (!nodes.length || nodes.length > 240) {
+            svg.classed('labels-all', false);
+            nodeGroup.selectAll('text.node-label').classed('label-off', true);
+            return;
+        }
+        const placed = [];
+        const hits = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        const dots = nodes.map((n) => ({
+            x: n.x - n.r - 3, y: n.y - n.r - 3, w: (n.r + 3) * 2, h: (n.r + 3) * 2
+        }));
+        const keep = new Set();
+        nodes.slice().sort((a, b) => b.r - a.r).forEach((n) => {
+            const label = truncate(displayName(n), nodes.length > 220 ? 12 : 24);
+            const w = Math.min(190, label.length * 5.9 + 4);
+            const h = 12;
+            const spots = [
+                { x: n.x + n.r + 5, y: n.y - h / 2 },
+                { x: n.x - n.r - 5 - w, y: n.y - h / 2 },
+                { x: n.x - w / 2, y: n.y - n.r - 17 },
+                { x: n.x - w / 2, y: n.y + n.r + 5 }
+            ];
+            const spot = spots.find((box) => {
+                const full = { x: box.x, y: box.y, w, h };
+                return !placed.some((other) => hits(full, other)) &&
+                    !dots.some((dot) => hits(full, dot));
+            });
+            if (!spot) return;
+            placed.push({ x: spot.x, y: spot.y, w, h });
+            keep.add(String(n.id));
+            n.label = spot;
+        });
+        nodeGroup.selectAll('g.node').each(function (d) {
+            const label = d.label && keep.has(String(d.id)) ? d.label : null;
+            d3.select(this).select('text.node-label')
+                .attr('x', label ? label.x - d.x : d.r + 5)
+                .attr('y', label ? (label.y - d.y) + 9.5 : 3)
+                .classed('label-off', !label);
+        });
+        svg.classed('labels-all', true);
+    }
+
+    function fitGraph(auto) {
+        if (!state.graphNodes.length || !nodeGroup || !nodeGroup.node()) return;
+        if (auto && state.userAdjusted) return;
+        const box = nodeGroup.node().getBBox();
+        if (!box.width || !box.height) return;
+        const pad = 30;
         const w = width();
         const h = height();
-        const labelPad = Math.max(60, Math.min(140, Math.max.apply(null,
-            nodes.map((n) => (n.name || '').length)) * 6));
-        const dx = Math.max(80, (maxX + labelPad) - (minX - 20));
-        const dy = Math.max(80, maxY - minY);
-        const scale = Math.min(2, 0.78 * Math.min(w / dx, h / dy));
-        const tx = w / 2 - scale * ((minX - 20) + (maxX + labelPad)) / 2;
-        const ty = h / 2 - scale * (minY + maxY) / 2;
-        svg.transition().duration(380).call(zoom.transform,
+        const scale = Math.max(0.08, Math.min(2.2,
+            0.94 * Math.min(w / (box.width + pad * 2), h / (box.height + pad * 2))));
+        const tx = w / 2 - scale * (box.x + box.width / 2);
+        const ty = h / 2 - scale * (box.y + box.height / 2);
+        svg.transition().duration(320).call(zoom.transform,
             d3.zoomIdentity.translate(tx, ty).scale(scale));
     }
 
-    function updateSelectionClass() {
+    function neighborsOf(id) {
+        return state.adjacency.get(String(id)) || new Set();
+    }
+
+    function emphasizeNode(id) {
         if (!nodeGroup) return;
-        nodeGroup.selectAll('g.node').classed('selected', (d) => d.id === state.selectedNodeId);
-        nodeGroup.selectAll('g.node').classed('hit', (d) =>
-            state.highlightNodeIds.has(String(d.nodeId || d.id)));
+        const key = String(id);
+        const neighbors = neighborsOf(key);
+        nodeGroup.selectAll('g.node')
+            .classed('focus', (d) => String(d.id) === key)
+            .classed('neighbor', (d) => neighbors.has(String(d.id)))
+            .classed('dim', (d) => String(d.id) !== key && !neighbors.has(String(d.id)));
+        linkGroup.selectAll('path.link')
+            .classed('active', (d) => String(d.source.id) === key || String(d.target.id) === key)
+            .classed('dim', (d) => String(d.source.id) !== key && String(d.target.id) !== key);
+    }
+
+    function clearEmphasis() {
+        if (!nodeGroup) return;
+        nodeGroup.selectAll('g.node')
+            .classed('focus', false)
+            .classed('neighbor', false)
+            .classed('dim', false);
+        linkGroup.selectAll('path.link')
+            .classed('active', false)
+            .classed('dim', false);
+        applySelectionState();
+    }
+
+    function applySelectionState() {
+        if (!nodeGroup) return;
+        const selected = state.selectedNodeId == null ? null : String(state.selectedNodeId);
+        const neighbors = selected ? neighborsOf(selected) : new Set();
+        const isHit = (d) => state.highlightNodeIds.has(String(d.nodeId || d.id));
+        nodeGroup.selectAll('g.node')
+            .classed('selected', (d) => selected !== null &&
+                (String(d.id) === selected || (d.nodeId != null && String(d.nodeId) === selected)))
+            .classed('hit', isHit)
+            .classed('near', (d) => selected !== null && neighbors.has(String(d.id)))
+            .classed('far', (d) => selected !== null && String(d.id) !== selected &&
+                !neighbors.has(String(d.id)) && !isHit(d));
+        linkGroup.selectAll('path.link')
+            .classed('selected-link', (d) => selected !== null &&
+                (String(d.source.id) === selected || String(d.target.id) === selected));
+    }
+
+    function renderLegend(nodes) {
+        const el = $('legend');
+        const counts = new Map();
+        let hasTests = false;
+        nodes.forEach((node) => {
+            counts.set(node.kind, (counts.get(node.kind) || 0) + 1);
+            if (isTestNode(node)) hasTests = true;
+        });
+        if (!counts.size) {
+            el.classList.add('hidden');
+            return;
+        }
+        const items = Array.from(counts.entries())
+            .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
+            .map(([kind, count]) =>
+                '<button type="button" class="legend-item' + (state.hiddenKinds.has(kind) ? ' off' : '') +
+                '" data-kind="' + esc(kind) + '" title="Toggle ' + esc(KIND_LABELS[kind] || kind) + '">' +
+                '<i style="background:' + (KIND_COLORS[kind] || '#8b97a8') + '"></i>' +
+                esc(KIND_LABELS[kind] || kind) + '<b>' + count + '</b></button>')
+            .join('');
+        el.innerHTML = items +
+            (hasTests ? '<span class="legend-note"><i class="ring"></i>Test type</span>' : '');
+        el.classList.remove('hidden');
+        el.querySelectorAll('.legend-item').forEach((button) => {
+            button.addEventListener('click', () => {
+                const kind = button.dataset.kind;
+                if (state.hiddenKinds.has(kind)) state.hiddenKinds.delete(kind);
+                else state.hiddenKinds.add(kind);
+                button.classList.toggle('off', state.hiddenKinds.has(kind));
+                applyKindFilter();
+            });
+        });
+    }
+
+    function applyKindFilter() {
+        if (!nodeGroup) return;
+        nodeGroup.selectAll('g.node').classed('kind-off', (d) => state.hiddenKinds.has(d.kind));
+        linkGroup.selectAll('path.link').classed('kind-off', (d) =>
+            state.hiddenKinds.has(d.source.kind) || state.hiddenKinds.has(d.target.kind));
+    }
+
+    function updateSelectionClass() {
+        applySelectionState();
     }
 
     function handleNodeClick(d) {
@@ -1809,9 +2136,7 @@
     }
 
     function applyHighlight() {
-        if (!nodeGroup) return;
-        nodeGroup.selectAll('g.node')
-            .classed('hit', (d) => state.highlightNodeIds.has(String(d.nodeId || d.id)));
+        applySelectionState();
     }
 
     function renderExecutionPanel() {
@@ -2132,7 +2457,13 @@
             if (state.view !== 'ARCHITECTURE' && state.view !== 'FLOW') safe(renderView(false));
             else if (state.view === 'FLOW' && state.flowRoot) safe(renderFlow(state.flowRoot));
         });
-        $('fit-btn').addEventListener('click', fitGraph);
+        const zoomBy = (factor) => {
+            state.userAdjusted = true;
+            svg.transition().duration(180).call(zoom.scaleBy, factor);
+        };
+        $('zoom-in').addEventListener('click', () => zoomBy(1.3));
+        $('zoom-out').addEventListener('click', () => zoomBy(0.77));
+        $('fit-btn').addEventListener('click', () => fitGraph(false));
 
         $('node-search').addEventListener('input', () => {
             clearTimeout(searchTimer);
@@ -2156,7 +2487,15 @@
         $('tab-execution').addEventListener('click', () => setTab('execution'));
 
         bindInspectorActions();
-        window.addEventListener('resize', () => { /* simulation keeps relative positions */ });
+        window.addEventListener('resize', () => {
+            if (backdropRect) {
+                backdropRect.attr('width', width()).attr('height', height());
+            }
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                if (state.graphNodes.length) fitGraph(true);
+            }, 220);
+        });
     }
 
     async function searchNodes(query) {

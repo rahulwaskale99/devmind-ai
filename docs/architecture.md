@@ -159,7 +159,7 @@ Group nodes are not new facts; they aggregate existing nodes and edges. Circular
 
 ## Behaviour capture and replay foundation
 
-Phase 2 models, stores and compares captured evidence; Phase 3 executes replay plans in isolation so those comparisons can come from real runs.
+Replay models, stores and compares captured evidence. With execution enabled, plans run in isolation so comparisons can be based on real results instead of recorded evidence alone.
 
 - A **scenario** is a named, owner-scoped hypothesis of behaviour (`API_REQUEST`, `EVENT`, `TEST_FLOW`) linked to an optional entry graph node and to any number of graph nodes with typed relations.
 - A **capture** records an observed API exchange, event or test observation: method, path, headers, bodies, status, duration, outcome and observation time. Captures are evidence supplied by a user or imported system.
@@ -170,7 +170,7 @@ Phase 2 models, stores and compares captured evidence; Phase 3 executes replay p
 
 ## Isolated behaviour execution
 
-Phase 3 adds real execution behind an explicit opt-in (`EXECUTION_ENABLED=true`). `ExecutionService` validates the plan and enforces one active run per plan; `ExecutionOrchestrator` materialises source for both sides, builds each independently, runs only the tests the plan selected, optionally serves the candidate JAR, replays each API scenario over HTTP, and cleans up containers and workspaces in a final step that runs even after failures.
+Isolated execution is opt-in (`EXECUTION_ENABLED=true`). `ExecutionService` validates the plan and enforces one active run per plan; `ExecutionOrchestrator` materialises source for both sides, builds each independently, runs only the tests the plan selected, optionally serves the candidate JAR, replays each API scenario over HTTP, and cleans up containers and workspaces in a final step that runs even after failures.
 
 - `ExecutionSandbox` is the boundary. `CliDockerSandbox` shells out to the Docker CLI with fixed hardened flags instead of giving workloads access to the Docker socket. Executed code cannot reach the host filesystem, the socket, secrets or production credentials: source is mounted read-only, only the per-run work directory and Maven cache are writable, tests run with `--network none`, and build/serve use an internal bridge.
 - `ExecutionScripts` holds the only command templates that ever run (`mvn -DskipTests package`, an offline `mvn test` with a resolved selector, `java -jar`, `curl`). Scenario payloads choose paths and expectations; they never become shell commands.

@@ -23,7 +23,7 @@
             <button type="submit" id="auth-submit" class="primary">Sign in</button>
             <div id="auth-error" class="auth-error"></div>
         </form>
-        <div class="auth-note">Every node and edge in WASKEL comes from actual repository analysis. Unresolved symbols are omitted, never guessed.</div>
+        <div class="auth-note">Self-hosted. Uploaded code is analyzed locally; execution is opt-in.</div>
     </div>
 </div>
 
@@ -125,15 +125,12 @@
                 <option value="4" selected>Depth 4</option>
                 <option value="5">Depth 5</option>
             </select>
-            <button type="button" id="fit-btn" class="ghost small">Fit</button>
         </div>
-        <div class="legend">
-            <span><i style="background:#2dd4bf"></i>Class</span>
-            <span><i style="background:#22d3ee"></i>Interface</span>
-            <span><i style="background:#fb923c"></i>API</span>
-            <span><i style="background:#f472b6"></i>Table</span>
-            <span><i style="background:#a78bfa"></i>Package</span>
-            <span><i style="background:#4ade80"></i>Test</span>
+        <div class="legend hidden" id="legend"></div>
+        <div class="canvas-controls">
+            <button type="button" id="zoom-in" title="Zoom in">+</button>
+            <button type="button" id="zoom-out" title="Zoom out">−</button>
+            <button type="button" id="fit-btn" title="Fit graph to view">Fit</button>
         </div>
         <div id="view-banner" class="view-banner hidden"></div>
         <div id="toast" class="toast hidden"></div>
@@ -150,14 +147,13 @@
             <div class="empty-panel">
                 <h3>No node selected</h3>
                 <p>Click a node in the graph to inspect its file, line range, annotations, dependencies and evidence.</p>
-                <p class="muted">Architecture views group real repository types. Package and file nodes aggregate types without inventing edges.</p>
             </div>
         </div>
     </aside>
 
     <footer class="statusbar">
-        <span id="status-left">Evidence-backed graph. Unresolved symbols are omitted, never guessed.</span>
-        <span id="status-right">Execution runs in disposable containers; the certificate lists what ran and what remains unknown.</span>
+        <span id="status-left">WASKEL 0.1 · evidence-backed analysis</span>
+        <span id="status-right">Execution is opt-in</span>
     </footer>
 </div>
 

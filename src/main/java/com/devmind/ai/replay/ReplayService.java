@@ -21,7 +21,7 @@ import java.util.UUID;
 @Service
 public class ReplayService {
     private static final String NOT_EXECUTED =
-            "Phase 2 records and compares evidence captured by a user or imported from an external system; "
+            "Replay compares evidence captured by a user or imported from an external system; "
                     + "it does not execute repository code.";
     private static final String EVIDENCE_ONLY =
             "Comparisons are derived only from recorded baseline and candidate evidence. "
