@@ -31,7 +31,6 @@ jobs:
       JWT_SECRET: ci-only-development-secret-not-for-deployment
       AI_PROVIDER: local
       LOCAL_EMBEDDING_DIMENSIONS: "1536"
-      EXECUTION_MAVEN_CACHE_DIRECTORY: ${{ runner.temp }}/waskel-maven-cache
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -49,6 +48,8 @@ jobs:
           docker pull curlimages/curl:8.10.1
 
       - name: Warm offline execution cache
+        env:
+          EXECUTION_MAVEN_CACHE_DIRECTORY: ${{ runner.temp }}/waskel-maven-cache
         run: |
           cp -R src/test/resources/fixtures/limits-service "$RUNNER_TEMP/waskel-limits-service"
           ./mvnw -B -ntp \
@@ -57,4 +58,6 @@ jobs:
             package
 
       - name: Run Maven verify
+        env:
+          EXECUTION_MAVEN_CACHE_DIRECTORY: ${{ runner.temp }}/waskel-maven-cache
         run: EXECUTION_CONTAINER_USER="$(id -u):$(id -g)" ./mvnw -B verify
