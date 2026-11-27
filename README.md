@@ -1,8 +1,12 @@
 # DevMind AI
 
-DevMind AI is a Spring Boot engineering knowledge assistant. Users register, upload text or PDF documents, wait for asynchronous embedding ingestion, and ask questions against their own indexed documents. Answers include citations, and conversations are stored in PostgreSQL.
+I built DevMind AI because I wanted a practical way to ask questions about the engineering knowledge I already have — READMEs, source and configuration files, API docs, Markdown notes, and PDFs — without getting answers detached from their sources.
 
-## Implemented
+I built it for developers who are exploring a codebase, getting familiar with a service, revisiting an implementation decision, or searching through technical documentation. I upload the material I want indexed, wait for ingestion to finish, and then ask questions in plain language. DevMind AI retrieves relevant chunks and returns an answer with citations, so I can check where the information came from.
+
+I treated this as an end-to-end backend project, not just a thin wrapper around an LLM API. I wanted to work through document parsing and chunking, embeddings, vector retrieval, user-scoped data, asynchronous processing and recovery, conversation history, usage limits, and swappable AI providers in one working application.
+
+## What I built
 
 - JWT registration and login with stateless API authentication.
 - UTF-8 text/code/Markdown and text-based PDF ingestion, configurable character chunking, and content-hash duplicate detection per user.
@@ -12,8 +16,6 @@ DevMind AI is a Spring Boot engineering knowledge assistant. Users register, upl
 - Local deterministic hash embeddings and extractive answers by default; no API key is needed.
 - Optional OpenAI-compatible embeddings and chat with connect/read timeouts, bounded transient retries, and a maximum output-token setting.
 - Actuator health, springdoc Swagger UI, Flyway schema migrations, graceful shutdown, and a working Maven wrapper.
-
-Redis, Kafka, AWS deployment, streaming responses, and production hardening are **not implemented**. The local providers are deterministic baselines, not a claim of general-purpose LLM quality.
 
 ## Stack
 
@@ -81,7 +83,7 @@ For Windows PowerShell:
 $env:DB_URL = "jdbc:postgresql://localhost:5432/devmind"
 $env:DB_USERNAME = "devmind"
 $env:DB_PASSWORD = "devmind"
-.\mvnw.cmd spring-boot:run
+.\\mvnw.cmd spring-boot:run
 ```
 
 `JWT_SECRET` and the remaining settings have development defaults; see [Configuration](docs/configuration.md) before changing them. If you change `DB_PORT` for Compose, use that host port in a local `DB_URL`.
@@ -137,5 +139,9 @@ Startup requeues every document left in PROCESSING so chunks without embeddings 
 | `src/main/resources/db/migration` | Flyway schema migrations |
 | `src/test` | Unit tests and Testcontainers-backed API integration tests |
 | `docs` | Architecture, API, and configuration references |
+
+## Current boundaries
+
+Redis, Kafka, AWS deployment, streaming responses, OCR, automatic Git repository crawling, and production hardening are not implemented. The local providers are deterministic baselines, not a claim of general-purpose LLM quality. Ingestion runs in-process and this version is designed for a single application instance.
 
 More detail is in [Architecture](docs/architecture.md), [API reference](docs/api.md), and [Configuration](docs/configuration.md).
