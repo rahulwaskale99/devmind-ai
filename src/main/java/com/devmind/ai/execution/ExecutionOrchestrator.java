@@ -144,7 +144,7 @@ public class ExecutionOrchestrator {
 
             Instant buildStart = Instant.now();
             SandboxResult build = sandbox.run(task(run, side, "build", properties.buildImage(),
-                    "bridge", buildMounts(workspace, dependencyCache), ExecutionScripts.build(),
+                    "bridge", buildMounts(workspace, dependencyCache), ExecutionScripts.build(firstSelector(plan)),
                     properties.buildTimeout()));
             StepStatus buildStatus = stepStatus(build);
             step(run, side, versionId, ExecutionPhase.BUILD, buildStatus, build.exitCode(),
@@ -182,8 +182,17 @@ public class ExecutionOrchestrator {
         }
     }
 
-    private boolean runTests(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox, ExecutionSide side,
-                             UUID versionId, ExecutionPlanRepository.PlanExecution plan,
+    private String firstSelector(ExecutionPlanRepository.PlanExecution plan) {
+        return plan.scenarios().stream()
+                .flatMap(scenario -> scenario.tests().stream())
+                .map(ExecutionPlanRepository.TestSelector::qualifiedName)
+                .map(TestSelectors::toSurefire)
+                .flatMap(Optional::stream)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private boolean runTests(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox, ExecutionSide side,                             UUID versionId, ExecutionPlanRepository.PlanExecution plan,
                              ExecutionWorkspace workspace, Path dependencyCache,
                              Map<UUID, Attempt> attempts) {
         boolean timedOut = false;
@@ -470,6 +479,8 @@ public class ExecutionOrchestrator {
         Map<String, String> env = Map.of(
                 "HOME", ExecutionScripts.WORK_DIR,
                 "MAVEN_CONFIG", ExecutionScripts.WORK_DIR + "/.m2",
+                // /tmp is a noexec tmpfs, so jansi must extract its native library elsewhere.
+                "MAVEN_OPTS", "-Djansi.tmpdir=" + ExecutionScripts.JANSI_DIR,
                 "TMPDIR", "/tmp");
         return new SandboxTask(run.id(), containerName(run, side, suffix), image, network,
                 mounts, env, "sh", List.of("-c", script), timeout);
