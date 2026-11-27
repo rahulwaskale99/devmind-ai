@@ -208,9 +208,9 @@ The working tree was tested on Windows with Docker Desktop and PostgreSQL 16 on 
 | Local demo | `payment-service` reached `READY`: 12 files, 10 Java files, 42 graph nodes and 61 edges |
 | Static checks | `node --check src/main/resources/static/app/app.js` and `git diff --check` passed |
 
-### Recorded CI baseline
+### GitHub Actions
 
-GitHub Actions run [46006205406](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46006205406) (`2d9f09b`) on 2026-11-27 passed 86 tests: 75 unit tests and 11 Testcontainers integration tests. It applied Flyway V1–V6 and exercised ZIP ingestion, graph queries, architecture views, scenario capture, replay planning, Docker-isolated builds, selected tests, HTTP replay, regression detection, certificates, field exclusions, build/serve failures, test timeout and cleanup.
+GitHub Actions run [46057582453](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46057582453) (`f695e35`) passed **98 tests: 86 unit tests and 12 Testcontainers integration tests**. It applied Flyway V1–V7 to PostgreSQL 16 with pgvector and exercised ZIP ingestion, graph queries, architecture views, scenario capture, replay planning, Docker-isolated builds, selected tests, HTTP replay, regression detection, certificates, field exclusions, build/serve failures, test timeout and cleanup.
 
 Real Docker and PostgreSQL testing caught issues that unit tests could not: pgjdbc `Instant` inference, a parent insert flushed after JDBC children, a phantom `(default)` package, constructor injection needed for a package-private factory, a wrong column name in the `VERIFIES` query, `cp -a` failing as the unprivileged user, and an offline Surefire run that needed a real plan-selected test to resolve its provider. These are fixed and covered by the current local verification above.
 
