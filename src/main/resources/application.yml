@@ -77,6 +77,21 @@ devmind:
     maximum-context-characters: ${MAX_CONTEXT_CHARACTERS:12000}
   chat:
     daily-request-limit: ${DAILY_REQUEST_LIMIT:50}
+  execution:
+    enabled: ${EXECUTION_ENABLED:false}
+    docker-command: ${EXECUTION_DOCKER_COMMAND:docker}
+    build-image: ${EXECUTION_BUILD_IMAGE:maven:3.9-eclipse-temurin-21}
+    request-image: ${EXECUTION_REQUEST_IMAGE:curlimages/curl:8.10.1}
+    container-user: ${EXECUTION_CONTAINER_USER:1000:1000}
+    cpus: ${EXECUTION_CPUS:1.0}
+    memory: ${EXECUTION_MEMORY:768m}
+    pids-limit: ${EXECUTION_PIDS_LIMIT:256}
+    tmpfs-megabytes: ${EXECUTION_TMPFS_MB:128}
+    build-timeout: ${EXECUTION_BUILD_TIMEOUT:PT10M}
+    test-timeout: ${EXECUTION_TEST_TIMEOUT:PT2M}
+    request-timeout: ${EXECUTION_REQUEST_TIMEOUT:PT90S}
+    startup-timeout: ${EXECUTION_STARTUP_TIMEOUT:PT5M}
+    max-log-characters: ${EXECUTION_MAX_LOG_CHARS:200000}
 
 logging:
   level:
