@@ -100,7 +100,12 @@ Verified locally on 2026-11-27:
 - `./mvnw -B test`: **20 tests passed**, no failures or errors.
 - `./mvnw -B -DskipITs verify`: **build successful**, producing `target/devmind-ai-0.1.0.jar`.
 
-Docker was not installed on the preparation machine, so the Docker image, Compose stack, live Flyway migration, and Testcontainers integration suite were **not run locally**. CI is configured to run the full `verify` lifecycle on GitHub's Ubuntu runner with Docker available.
+Verified in GitHub Actions on 2026-11-27:
+
+- `./mvnw -B verify`: **22 tests passed** — 20 unit tests and 2 Testcontainers integration tests — with no failures or errors.
+- Flyway applied V1 and V2 to PostgreSQL 16 with pgvector, JPA schema validation passed, and the end-to-end upload/index/retrieve/cite flow succeeded.
+
+Docker was not installed on the preparation machine, so the Docker image and Compose stack were **not run locally**. The Testcontainers integration suite and live Flyway migrations were executed successfully in CI.
 
 The Docker image build packages the JAR with tests skipped; CI is the test-running path.
 
