@@ -1757,7 +1757,7 @@
             '<div class="action-row"><button data-act="flow-picker">Choose another endpoint</button></div>' +
             '<section class="section"><div class="section-title">Resolution</div><div class="chip-list">' +
             (chips || '<span class="muted">No edges</span>') + '</div>' +
-            '<p class="muted" style="font-size:10.5px;margin:6px 0 0">ANNOTATION/CONVENTION edges come from Spring annotations or naming conventions; UNRESOLVED endpoints are omitted, never guessed.</p></section>' +
+            '<p class="muted" style="font-size:10.5px;margin:6px 0 0">ANNOTATION/CONVENTION edges come from Spring annotations or naming conventions; UNRESOLVED endpoints are omitted.</p></section>' +
             depthBlocks +
             '<section class="section"><div class="section-title">Edges (' + allEdges + ')</div>' +
             (allEdges > 60 ? '<p class="muted" style="font-size:10px">Showing first 60 of ' + allEdges + '</p>' : '') +

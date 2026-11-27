@@ -1,13 +1,11 @@
 # DevMind AI
 
-**Document intelligence and evidence-backed architecture analysis for Java/Spring systems.**
+**Document Q&A and repository analysis for Java/Spring systems.**
 
 DevMind AI is a Spring Boot application with two related capabilities:
 
 - **Document intelligence.** Upload text, Markdown, source code or text-based PDFs; the service chunks, embeds and indexes them, then answers questions with citations. Local deterministic providers work without an API key; OpenAI-compatible providers are optional.
-- **WASKEL, architecture intelligence for Java/Spring repositories.** A repository ZIP is parsed into an evidence-backed graph of files, types, methods, calls, Spring endpoints and JPA entities. Behaviour scenarios can be captured from that graph and replayed: with execution enabled, baseline and candidate builds run in isolated containers, selected tests execute, API scenarios replay over HTTP, and the results are compared into a Change Replay Certificate.
-
-> Every architectural claim points back to a file and line. Every execution claim says what actually ran; missing evidence stays `UNKNOWN`.
+- **WASKEL.** A repository ZIP is parsed into a graph of files, types, methods, calls, Spring endpoints and JPA entities. Behaviour scenarios can be captured from that graph and replayed: with execution enabled, baseline and candidate builds run in isolated containers, selected tests execute, API scenarios replay over HTTP, and the results are compared into a Change Replay Certificate.
 
 <p align="center">
   <img src="https://github.com/rahulwaskale99/devmind-ai/actions/workflows/ci.yml/badge.svg" alt="CI">
@@ -33,8 +31,8 @@ DevMind AI is a Spring Boot application with two related capabilities:
 - Secure ZIP ingestion (size, entry count, path and extension limits) analyzed with JavaParser. Every stored node and edge carries a file, line and trimmed source line as evidence.
 - Search, node detail, dependencies, callers, impact, affected tests and Spring request flows.
 - Architecture views grouped by type, package or file; cyclic-dependency detection (Tarjan SCC); shortest dependency paths.
-- Shared graph-data layer with architecture, service-map, call-graph, impact and request-flow renderers. Cards and edges reuse stored node IDs, source locations and resolution evidence; unresolved symbols are omitted, never drawn.
-- Request Flow lays endpoints, controllers, services, policy checks, repositories, entities and database tables into evidence-linked stages. Service Map groups types inside package containers and exposes cross-package dependencies.
+- Shared graph-data layer with architecture, service-map, call-graph, impact and request-flow renderers. Cards and edges reuse stored node IDs, source locations and resolution status; unresolved symbols are omitted.
+- Request Flow lays endpoints, controllers, services, policy checks, repositories, entities and database tables into stages. Service Map groups types inside package containers and exposes cross-package dependencies.
 
 **Behaviour and replay**
 
@@ -47,14 +45,6 @@ DevMind AI is a Spring Boot application with two related capabilities:
 - A Docker CLI sandbox with non-root users, a read-only root filesystem, dropped capabilities, `no-new-privileges`, CPU/memory/PID/time limits, restricted networking, read-only source mounts and a writable per-run workspace. The Docker socket is never exposed to executed code.
 - Baseline and candidate are snapshotted and built independently with no network access. Only predefined command templates run: offline `mvn -DskipTests package`, an offline `mvn test` with a resolved selector, `java -jar` and `curl`. Scenario payloads never become shell commands.
 - Change Replay Certificate reporting executed and unverified scenarios with reasons, behaviour differences (with configurable JSON field exclusions), test results, invariant status, execution errors, environment metadata and source hashes.
-
-## Engineering work
-
-- Designed the repository graph schema and JavaParser analyzer so types, methods, calls, endpoints, entities and tables retain file, line and source evidence.
-- Built one shared graph-data layer with five renderers: Architecture, Service Map, Call Graph, Impact and Request Flow. The UI reuses stored node IDs, edges, filters and inspector state instead of maintaining separate graph models.
-- Added an isolated execution boundary with offline Maven builds, read-only inputs, per-side workspaces, non-root containers, dropped capabilities, resource limits and verified cleanup.
-- Covered failure paths with real Testcontainers tests: build failure, serve failure, test timeout, changed responses, failing tests, legacy evidence and container cleanup.
-- Delivered a working Windows demo with Docker Compose, a one-click launcher, IntelliJ run configurations and a real Java repository fixture that reaches `READY`.
 
 ## Stack
 
@@ -71,9 +61,9 @@ DevMind AI is a Spring Boot application with two related capabilities:
 
 ### Windows one-click demo
 
-Run [start-waskel.cmd](start-waskel.cmd), or double-click **WASKEL Demo** on the prepared Windows desktop. The launcher starts Docker Desktop if needed, builds and starts the stack, waits for the health check, and opens `http://localhost:8080/app/`. Upload [demo/payment-service.zip](demo/payment-service.zip) to see a Java repository move through processing to `READY`.
+Run [start-waskel.cmd](start-waskel.cmd). The launcher starts Docker Desktop if needed, builds and starts the stack, waits for the health check, and opens `http://localhost:8080/app/`. Upload [demo/payment-service.zip](demo/payment-service.zip) to see a Java repository move through processing to `READY`.
 
-For the prepared IntelliJ workspace, **WASKEL Start Demo** starts the Compose stack and **WASKEL Spring Boot** runs the application against the Compose database with execution disabled.
+In IntelliJ, import the Maven project with JDK 21 and run `com.devmind.ai.DevMindAiApplication`.
 
 ### Docker Compose
 
@@ -208,11 +198,9 @@ The working tree was tested on Windows with Docker Desktop and PostgreSQL 16 on 
 | Local demo | `payment-service` reached `READY`: 12 files, 10 Java files, 42 graph nodes and 61 edges |
 | Static checks | `node --check src/main/resources/static/app/app.js` and `git diff --check` passed |
 
-### GitHub Actions
+### CI
 
-GitHub Actions run [46057582453](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46057582453) (`f695e35`) passed **98 tests: 86 unit tests and 12 Testcontainers integration tests**. It applied Flyway V1–V7 to PostgreSQL 16 with pgvector and exercised ZIP ingestion, graph queries, architecture views, scenario capture, replay planning, Docker-isolated builds, selected tests, HTTP replay, regression detection, certificates, field exclusions, build/serve failures, test timeout and cleanup.
-
-Real Docker and PostgreSQL testing caught issues that unit tests could not: pgjdbc `Instant` inference, a parent insert flushed after JDBC children, a phantom `(default)` package, constructor injection needed for a package-private factory, a wrong column name in the `VERIFIES` query, `cp -a` failing as the unprivileged user, and an offline Surefire run that needed a real plan-selected test to resolve its provider. These are fixed and covered by the current local verification above.
+GitHub Actions run [46060227290](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46060227290) (`e1008a5`) passed **98 tests: 86 unit tests and 12 Testcontainers integration tests**. It applied Flyway V1–V7 to PostgreSQL 16 with pgvector and covered ZIP ingestion, graph queries, architecture views, replay planning, Docker-isolated builds, selected tests, HTTP replay, regression detection, certificates, field exclusions, build/serve failures, test timeout and cleanup.
 
 ## Boundaries
 
@@ -244,4 +232,3 @@ Real Docker and PostgreSQL testing caught issues that unit tests could not: pgjd
 - [Architecture](docs/architecture.md)
 - [API reference](docs/api.md)
 - [Configuration](docs/configuration.md)
-- [Interview preparation guide](WASKEL_Interview_Guide.pdf) — engineering decisions, failure stories, verification evidence and a complete file-by-file map.

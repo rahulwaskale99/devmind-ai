@@ -10,10 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/**
- * Deterministic graph algorithms over evidence-backed edges. No edge is invented here;
- * callers pass in edges that were loaded from code_edges.
- */
+/** Deterministic graph algorithms over edges loaded from code_edges. */
 public final class DependencyAlgorithms {
     private DependencyAlgorithms() {
     }
