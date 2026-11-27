@@ -1,6 +1,7 @@
 package com.devmind.ai.replay;
 
 import com.devmind.ai.behaviour.Outcome;
+import com.devmind.ai.common.SqlTime;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -40,7 +41,7 @@ public class ReplayJdbcRepository {
                         INSERT INTO replay_versions (id, project_id, role, name, commit_ref, description, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
-                id, projectId, role.name(), name, commitRef, description, now);
+                id, projectId, role.name(), name, commitRef, description, SqlTime.utc(now));
     }
 
     public Optional<ReplayDtos.VersionResponse> findVersion(UUID projectId, UUID versionId) {
@@ -72,7 +73,8 @@ public class ReplayJdbcRepository {
                              created_by, created_at, updated_at)
                         VALUES (?, ?, ?, ?, 'PLANNED', ?, ?, ?, ?)
                         """,
-                id, projectId, baselineVersionId, candidateVersionId, notes, createdBy, now, now);
+                id, projectId, baselineVersionId, candidateVersionId, notes, createdBy,
+                SqlTime.utc(now), SqlTime.utc(now));
     }
 
     public Optional<ReplayDtos.PlanResponse> findPlan(UUID projectId, UUID planId) {
@@ -120,7 +122,7 @@ public class ReplayJdbcRepository {
                         VALUES (?, ?, ?, ?, NULL, 'UNKNOWN', 'BASELINE_CAPTURE', ?, NULL, NULL, ?, ?)
                         """,
                 UUID.randomUUID(), planId, scenario.scenarioId(), scenario.baselineOutcome().name(),
-                scenario.capturedAt(), now, now);
+                SqlTime.utc(scenario.capturedAt()), SqlTime.utc(now), SqlTime.utc(now));
     }
 
     public List<ReplayDtos.PlanScenario> listPlanScenarios(UUID planId) {
@@ -155,14 +157,15 @@ public class ReplayJdbcRepository {
                             candidate_recorded_at = ?, notes = COALESCE(?, notes), updated_at = ?
                         WHERE plan_id = ? AND scenario_id = ?
                         """,
-                candidateOutcome.name(), comparison.name(), observedAt, notes, Instant.now(),
+                candidateOutcome.name(), comparison.name(), SqlTime.utc(observedAt), notes,
+                SqlTime.utc(Instant.now()),
                 planId, scenarioId);
     }
 
     public void markRecorded(UUID planId, Instant now) {
         jdbcTemplate.update("""
                 UPDATE replay_plans SET status = 'RECORDED', updated_at = ? WHERE id = ?
-                """, now, planId);
+                """, SqlTime.utc(now), planId);
     }
 
     private ReplayDtos.VersionResponse mapVersion(ResultSet resultSet) throws SQLException {

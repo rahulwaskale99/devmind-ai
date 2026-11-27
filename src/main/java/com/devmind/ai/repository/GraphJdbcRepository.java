@@ -1,5 +1,6 @@
 package com.devmind.ai.repository;
 
+import com.devmind.ai.common.SqlTime;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -74,7 +75,7 @@ public class GraphJdbcRepository {
                 statement.setString(column++, node.httpMethod());
                 statement.setString(column++, node.route());
                 statement.setString(column++, node.tableName());
-                statement.setObject(column, createdAt);
+                statement.setObject(column, SqlTime.utc(createdAt));
             }
 
             @Override
@@ -106,7 +107,7 @@ public class GraphJdbcRepository {
                 statement.setObject(column++, fileId);
                 statement.setInt(column++, edge.lineNumber());
                 statement.setString(column++, edge.evidence());
-                statement.setObject(column, createdAt);
+                statement.setObject(column, SqlTime.utc(createdAt));
             }
 
             @Override

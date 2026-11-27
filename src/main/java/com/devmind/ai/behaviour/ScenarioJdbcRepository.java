@@ -1,5 +1,6 @@
 package com.devmind.ai.behaviour;
 
+import com.devmind.ai.common.SqlTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,7 +49,8 @@ public class ScenarioJdbcRepository {
                              entry_node_id, created_at, updated_at)
                         VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?)
                         """,
-                id, projectId, userId, name, description, type.name(), entryNodeId, now, now);
+                id, projectId, userId, name, description, type.name(), entryNodeId,
+                SqlTime.utc(now), SqlTime.utc(now));
     }
 
     public Optional<ScenarioDtos.ScenarioSummary> findSummary(UUID projectId, UUID scenarioId) {
@@ -85,7 +87,7 @@ public class ScenarioJdbcRepository {
         jdbcTemplate.update("""
                 UPDATE behaviour_scenarios SET status = 'CAPTURED', updated_at = ?
                 WHERE id = ? AND status = 'DRAFT'
-                """, now, scenarioId);
+                """, SqlTime.utc(now), scenarioId);
     }
 
     public int countCaptures(UUID scenarioId) {
@@ -121,7 +123,7 @@ public class ScenarioJdbcRepository {
                 UUID.randomUUID(), scenarioId, row.kind().name(), row.source().name(),
                 row.httpMethod(), row.path(), writeHeaders(row.requestHeaders()), row.requestBody(),
                 row.responseStatus(), row.responseBody(), row.durationMs(), row.outcome().name(),
-                row.notes(), row.observedAt(), Instant.now());
+                row.notes(), SqlTime.utc(row.observedAt()), SqlTime.utc(Instant.now()));
     }
 
     public List<ScenarioDtos.CaptureResponse> listCaptures(UUID scenarioId) {
@@ -162,7 +164,7 @@ public class ScenarioJdbcRepository {
                         """,
                 UUID.randomUUID(), projectId, scenarioId, testNodeId, row.testName(), row.suite(),
                 row.status().name(), row.durationMs(), row.source().name(), row.evidenceUrl(),
-                row.executedAt(), Instant.now());
+                SqlTime.utc(row.executedAt()), SqlTime.utc(Instant.now()));
     }
 
     public List<ScenarioDtos.TestEvidenceResponse> listTestEvidence(UUID scenarioId) {
@@ -198,7 +200,7 @@ public class ScenarioJdbcRepository {
                         VALUES (?, ?, ?, ?, ?, ?, 'UNVERIFIED', ?)
                         """,
                 UUID.randomUUID(), projectId, scenarioId, row.name(), row.statement(),
-                row.severity().name(), Instant.now());
+                row.severity().name(), SqlTime.utc(Instant.now()));
     }
 
     public List<ScenarioDtos.InvariantResponse> listInvariants(UUID scenarioId) {
@@ -227,14 +229,14 @@ public class ScenarioJdbcRepository {
                         ON CONFLICT (scenario_id, node_id, relation) DO NOTHING
                         """,
                 UUID.randomUUID(), scenarioId, row.nodeId(), row.relation().name(),
-                row.evidence(), Instant.now());
+                row.evidence(), SqlTime.utc(Instant.now()));
     }
 
     public void setEntryNodeIfEmpty(UUID scenarioId, UUID nodeId, Instant now) {
         jdbcTemplate.update("""
                 UPDATE behaviour_scenarios SET entry_node_id = ?, updated_at = ?
                 WHERE id = ? AND entry_node_id IS NULL
-                """, nodeId, now, scenarioId);
+                """, nodeId, SqlTime.utc(now), scenarioId);
     }
 
     public List<ScenarioDtos.LinkedNode> listLinks(UUID scenarioId) {

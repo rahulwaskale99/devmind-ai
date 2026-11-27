@@ -1,5 +1,6 @@
 package com.devmind.ai.repository;
 
+import com.devmind.ai.common.SqlTime;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -28,6 +29,7 @@ public class RepositoryFileJdbcRepository {
 
     public void insertAll(UUID projectId, List<ExtractedFile> files) {
         List<ExtractedFile> batch = List.copyOf(files);
+        Instant createdAt = Instant.now();
         jdbcTemplate.batchUpdate(INSERT_SQL, new BatchPreparedStatementSetter() {
             @Override
             public void setValues(PreparedStatement statement, int index) throws SQLException {
@@ -42,7 +44,7 @@ public class RepositoryFileJdbcRepository {
                 statement.setString(column++, file.contentSha256());
                 statement.setBoolean(column++, file.test());
                 statement.setString(column++, file.content());
-                statement.setObject(column, Instant.now());
+                statement.setObject(column, SqlTime.utc(createdAt));
             }
 
             @Override
