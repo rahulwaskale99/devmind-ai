@@ -4,6 +4,7 @@ import com.devmind.ai.config.RepositoryProperties;
 import com.devmind.ai.repository.InvalidRepositoryException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
@@ -30,6 +31,7 @@ public class ExecutionWorkspaceFactory {
     private final RepositoryProperties repositoryProperties;
     private final Path baseDirectory;
 
+    @Autowired
     public ExecutionWorkspaceFactory(RepositoryProperties repositoryProperties) {
         this(repositoryProperties, null);
     }
