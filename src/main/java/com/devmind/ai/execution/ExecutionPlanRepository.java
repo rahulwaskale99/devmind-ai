@@ -71,7 +71,7 @@ public class ExecutionPlanRepository {
                         JOIN replay_plan_scenarios ps
                           ON ps.scenario_id = l.scenario_id AND ps.plan_id = ?
                         JOIN code_nodes n ON n.id = l.node_id
-                        WHERE l.relation = 'VERIFIES' AND n.kind = 'METHOD' AND n.test = TRUE
+                        WHERE l.relation = 'VERIFIES' AND n.kind = 'METHOD' AND n.is_test = TRUE
                         ORDER BY n.name
                         """,
                 resultSet -> {
