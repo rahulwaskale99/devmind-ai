@@ -3,12 +3,15 @@ package com.devmind.ai.replay;
 import com.devmind.ai.behaviour.BehaviourValidationException;
 import com.devmind.ai.behaviour.Outcome;
 import com.devmind.ai.common.ResourceNotFoundException;
+import com.devmind.ai.repository.InvalidRepositoryException;
 import com.devmind.ai.repository.RepositoryProject;
 import com.devmind.ai.repository.RepositoryProjectRepository;
 import com.devmind.ai.repository.RepositoryStateException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,13 +28,19 @@ public class ReplayService {
 
     private final RepositoryProjectRepository projectRepository;
     private final ReplayJdbcRepository replayRepository;
+    private final ReplaySourceJdbcRepository sourceRepository;
+    private final SourceSnapshotValidator sourceValidator;
     private final BehaviourExecutionEngine executionEngine;
 
     public ReplayService(RepositoryProjectRepository projectRepository,
                          ReplayJdbcRepository replayRepository,
+                         ReplaySourceJdbcRepository sourceRepository,
+                         SourceSnapshotValidator sourceValidator,
                          BehaviourExecutionEngine executionEngine) {
         this.projectRepository = projectRepository;
         this.replayRepository = replayRepository;
+        this.sourceRepository = sourceRepository;
+        this.sourceValidator = sourceValidator;
         this.executionEngine = executionEngine;
     }
 
@@ -52,6 +61,34 @@ public class ReplayService {
     public List<ReplayDtos.VersionResponse> listVersions(UUID userId, UUID projectId) {
         requireReadyProject(userId, projectId);
         return replayRepository.listVersions(projectId);
+    }
+
+    @Transactional
+    public ReplayDtos.VersionSourceResponse attachSource(UUID userId, UUID projectId, UUID versionId,
+                                                         MultipartFile archive) {
+        requireReadyProject(userId, projectId);
+        replayRepository.findVersion(projectId, versionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Replay version not found"));
+        byte[] content;
+        try {
+            content = archive == null ? new byte[0] : archive.getBytes();
+        } catch (IOException ex) {
+            throw new InvalidRepositoryException("ZIP snapshot could not be read");
+        }
+        SourceSnapshotValidator.ValidatedSnapshot validated = sourceValidator.validate(
+                archive == null ? null : archive.getOriginalFilename(), content);
+        sourceRepository.upsert(versionId, validated.originalFilename(), validated.sha256(),
+                validated.sizeBytes(), content, Instant.now());
+        return sourceRepository.findMetadata(versionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Replay source snapshot not stored"));
+    }
+
+    public ReplayDtos.VersionSourceResponse versionSource(UUID userId, UUID projectId, UUID versionId) {
+        requireReadyProject(userId, projectId);
+        replayRepository.findVersion(projectId, versionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Replay version not found"));
+        return sourceRepository.findMetadata(versionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Replay version has no source snapshot"));
     }
 
     @Transactional

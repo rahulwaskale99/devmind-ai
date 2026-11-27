@@ -32,6 +32,15 @@ public final class ReplayDtos {
     ) {
     }
 
+    public record VersionSourceResponse(
+            UUID versionId,
+            String originalFilename,
+            long sizeBytes,
+            String sha256,
+            Instant createdAt
+    ) {
+    }
+
     public record CreatePlan(
             @NotNull UUID baselineVersionId,
             @NotNull UUID candidateVersionId,
