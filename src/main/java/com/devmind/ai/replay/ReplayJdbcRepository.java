@@ -168,6 +168,18 @@ public class ReplayJdbcRepository {
                 """, SqlTime.utc(now), planId);
     }
 
+    public void updateExecutedCandidate(UUID planId, UUID scenarioId, Outcome candidateOutcome,
+                                        Comparison comparison, Instant observedAt) {
+        jdbcTemplate.update("""
+                        UPDATE replay_plan_scenarios
+                        SET candidate_outcome = ?, comparison = ?, evidence_source = 'RECORDED',
+                            candidate_recorded_at = ?, updated_at = ?
+                        WHERE plan_id = ? AND scenario_id = ?
+                        """,
+                candidateOutcome.name(), comparison.name(), SqlTime.utc(observedAt),
+                SqlTime.utc(Instant.now()), planId, scenarioId);
+    }
+
     private ReplayDtos.VersionResponse mapVersion(ResultSet resultSet) throws SQLException {
         return new ReplayDtos.VersionResponse(
                 resultSet.getObject("id", UUID.class),

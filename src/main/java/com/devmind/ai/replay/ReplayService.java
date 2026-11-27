@@ -3,6 +3,7 @@ package com.devmind.ai.replay;
 import com.devmind.ai.behaviour.BehaviourValidationException;
 import com.devmind.ai.behaviour.Outcome;
 import com.devmind.ai.common.ResourceNotFoundException;
+import com.devmind.ai.execution.ExecutionAvailability;
 import com.devmind.ai.repository.InvalidRepositoryException;
 import com.devmind.ai.repository.RepositoryProject;
 import com.devmind.ai.repository.RepositoryProjectRepository;
@@ -30,18 +31,18 @@ public class ReplayService {
     private final ReplayJdbcRepository replayRepository;
     private final ReplaySourceJdbcRepository sourceRepository;
     private final SourceSnapshotValidator sourceValidator;
-    private final BehaviourExecutionEngine executionEngine;
+    private final ExecutionAvailability executionAvailability;
 
     public ReplayService(RepositoryProjectRepository projectRepository,
                          ReplayJdbcRepository replayRepository,
                          ReplaySourceJdbcRepository sourceRepository,
                          SourceSnapshotValidator sourceValidator,
-                         BehaviourExecutionEngine executionEngine) {
+                         ExecutionAvailability executionAvailability) {
         this.projectRepository = projectRepository;
         this.replayRepository = replayRepository;
         this.sourceRepository = sourceRepository;
         this.sourceValidator = sourceValidator;
-        this.executionEngine = executionEngine;
+        this.executionAvailability = executionAvailability;
     }
 
     public ReplayDtos.VersionResponse createVersion(UUID userId, UUID projectId,
@@ -209,15 +210,19 @@ public class ReplayService {
                 }
             }
         }
-        boolean executionAvailable = executionEngine.isAvailable();
+        boolean executionAvailable = executionAvailability.isAvailable();
         List<String> limitations = new ArrayList<>();
-        limitations.add(NOT_EXECUTED);
         limitations.add(EVIDENCE_ONLY);
+        if (executionAvailable) {
+            limitations.add("Isolated execution is enabled. This report stays evidence-based; start a replay run "
+                    + "and read its certificate for comparisons produced by real executions.");
+        } else {
+            limitations.add(NOT_EXECUTED);
+            limitations.add("No isolated execution engine is available in this deployment; "
+                    + "executionStatus is NOT_EVALUATED.");
+        }
         if (unknown > 0) {
             limitations.add(unknown + " scenario(s) have no recorded candidate outcome.");
-        }
-        if (!executionAvailable) {
-            limitations.add("No isolated execution engine is wired in this build; executionStatus is NOT_EVALUATED.");
         }
         ReplayDtos.ReportSummary summary = new ReplayDtos.ReportSummary(
                 scenarios.size(), unchanged, changed, newFailures, fixed, unknown);
