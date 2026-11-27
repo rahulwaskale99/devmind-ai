@@ -120,7 +120,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     ResponseEntity<ProblemDetail> handleDataIntegrity(DataIntegrityViolationException ex) {
-        log.warn("Database integrity conflict");
+        log.warn("Database integrity conflict: {}", ex.getMostSpecificCause().getMessage());
         return problem(HttpStatus.CONFLICT, "DATA_CONFLICT", "The request conflicts with existing data");
     }
 
