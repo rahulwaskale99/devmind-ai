@@ -97,10 +97,10 @@ The executable JAR still requires a reachable pgvector database. `./mvnw -B test
 
 Verified locally on 2026-11-27:
 
-- `./mvnw -B test`: **17 tests passed**, no failures or errors.
-- `./mvnw -B -DskipITs package`: **build successful**, producing `target/devmind-ai-0.1.0.jar`.
+- `./mvnw -B test`: **20 tests passed**, no failures or errors.
+- `./mvnw -B -DskipITs verify`: **build successful**, producing `target/devmind-ai-0.1.0.jar`.
 
-Docker was not installed on the preparation machine, so the Docker image, Compose stack, and Flyway migration against a live database were **not run locally**. `./mvnw -B verify` passed the unit tests, but `DevMindApplicationIT` could not start its Testcontainers database. CI is configured to run the full `verify` lifecycle on GitHub's Ubuntu runner with Docker available.
+Docker was not installed on the preparation machine, so the Docker image, Compose stack, live Flyway migration, and Testcontainers integration suite were **not run locally**. CI is configured to run the full `verify` lifecycle on GitHub's Ubuntu runner with Docker available.
 
 The Docker image build packages the JAR with tests skipped; CI is the test-running path.
 

@@ -49,8 +49,8 @@ public class IngestionService {
             }
             List<ChunkJdbcRepository.PendingChunk> pending = chunkRepository.findPendingChunks(documentId);
             if (pending.isEmpty()) {
-                document.markReady();
-                documentRepository.save(document);
+                documentRepository.transitionStatus(documentId, Document.Status.PROCESSING,
+                        Document.Status.READY, null);
                 return;
             }
             for (int offset = 0; offset < pending.size(); offset += batchSize) {
@@ -71,15 +71,15 @@ public class IngestionService {
             if (!chunkRepository.findPendingChunks(documentId).isEmpty()) {
                 throw new IllegalStateException("Some chunks remain without embeddings");
             }
-            document.markReady();
-            documentRepository.save(document);
-            log.info("Document {} indexed successfully", documentId);
+            int updated = documentRepository.transitionStatus(documentId, Document.Status.PROCESSING,
+                    Document.Status.READY, null);
+            if (updated > 0) {
+                log.info("Document {} indexed successfully", documentId);
+            }
         } catch (Exception ex) {
             log.error("Document {} ingestion failed ({})", documentId, ex.getClass().getSimpleName());
-            documentRepository.findById(documentId).ifPresent(document -> {
-                document.markFailed("INGESTION_FAILED");
-                documentRepository.save(document);
-            });
+            documentRepository.transitionStatus(documentId, Document.Status.PROCESSING,
+                    Document.Status.FAILED, "INGESTION_FAILED");
         }
     }
 }

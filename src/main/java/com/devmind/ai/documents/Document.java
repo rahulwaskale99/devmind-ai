@@ -84,16 +84,6 @@ public class Document {
         updatedAt = Instant.now();
     }
 
-    public void markReady() {
-        status = Status.READY;
-        errorCode = null;
-    }
-
-    public void markFailed(String code) {
-        status = Status.FAILED;
-        errorCode = code;
-    }
-
     public void markProcessing() {
         status = Status.PROCESSING;
         errorCode = null;
