@@ -42,5 +42,10 @@ jobs:
           java-version: "21"
           cache: maven
 
+      - name: Pre-pull execution images
+        run: |
+          docker pull maven:3.9-eclipse-temurin-21
+          docker pull curlimages/curl:8.10.1
+
       - name: Run Maven verify
         run: ./mvnw -B verify

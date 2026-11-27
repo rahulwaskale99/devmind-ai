@@ -253,6 +253,16 @@ class ExecutionOrchestratorTest {
         }
 
         @Override
+        public boolean isRunning(SandboxContainer container) {
+            return !failServe;
+        }
+
+        @Override
+        public String logs(SandboxContainer container, int tailLines) {
+            return "fake container log";
+        }
+
+        @Override
         public void remove(SandboxContainer container) {
             removedContainers.add(container);
         }

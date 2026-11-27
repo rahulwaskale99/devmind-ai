@@ -10,18 +10,25 @@ public final class ExecutionScripts {
     public static final String SOURCE_DIR = "/waskel/source";
     public static final String WORK_DIR = "/waskel/work";
     public static final String REQUEST_DIR = "/waskel/request";
+    public static final String MAVEN_REPO_DIR = "/waskel/.m2";
     public static final String APP_PORT = "8080";
 
-    private static final String MAVEN = "mvn -B -ntp -Dmaven.repo.local=" + WORK_DIR
-            + "/.m2/repository -Duser.home=" + WORK_DIR + " -f " + WORK_DIR + "/pom.xml";
+    private static final String MAVEN = "mvn -B -ntp -Dmaven.repo.local=" + MAVEN_REPO_DIR
+            + "/repository -Duser.home=" + WORK_DIR + " -f " + WORK_DIR + "/pom.xml";
 
     private ExecutionScripts() {
     }
 
+    // Resolves the Surefire provider while the build still has network access,
+    // so the later offline test step needs nothing beyond the warmed cache.
+    private static final String WARMUP_SELECTOR = "__waskel_warmup__";
+
     public static String build() {
         return "set -eu\n"
                 + "cp -a " + SOURCE_DIR + "/. " + WORK_DIR + "/\n"
-                + "exec " + MAVEN + " -DskipTests package";
+                + MAVEN + " -DskipTests package\n"
+                + "exec " + MAVEN + " test -Dtest='" + WARMUP_SELECTOR
+                + "' -Dsurefire.failIfNoSpecifiedTests=false";
     }
 
     public static String test(String selector) {

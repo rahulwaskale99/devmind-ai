@@ -72,6 +72,7 @@ public class ExecutionOrchestrator {
         log.info("Execution run {} started for plan {} with profile {}", runId, run.planId(), run.profile());
 
         SandboxNetwork network = null;
+        Path dependencyCache = null;
         SideOutcome baseline = null;
         SideOutcome candidate = null;
         ExecutionPlanRepository.PlanExecution plan = null;
@@ -88,11 +89,12 @@ public class ExecutionOrchestrator {
                     .findContent(plan.candidateVersionId())
                     .orElseThrow(() -> new RunFailure("SOURCE_UNAVAILABLE",
                             "Candidate version has no stored source snapshot"));
+            dependencyCache = workspaceFactory.createDependencyCache(runId);
             network = sandbox.createInternalNetwork(SandboxNetwork.internal(runId).name());
             baseline = executeSide(run, sandbox, network, plan, ExecutionSide.BASELINE,
-                    plan.baselineVersionId(), baselineSource);
+                    plan.baselineVersionId(), baselineSource, dependencyCache);
             candidate = executeSide(run, sandbox, network, plan, ExecutionSide.CANDIDATE,
-                    plan.candidateVersionId(), candidateSource);
+                    plan.candidateVersionId(), candidateSource, dependencyCache);
             persistComparisons(run, plan, baseline, candidate);
             RunStatus status = runStatus(baseline, candidate);
             EvaluationStatus evaluation = evaluationStatus(run.profile(), plan, baseline, candidate);
@@ -117,13 +119,14 @@ public class ExecutionOrchestrator {
             if (network != null) {
                 sandbox.removeNetwork(network);
             }
+            workspaceFactory.delete(dependencyCache);
         }
     }
 
     private SideOutcome executeSide(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox,
                                     SandboxNetwork network, ExecutionPlanRepository.PlanExecution plan,
                                     ExecutionSide side, UUID versionId,
-                                    ReplaySourceJdbcRepository.StoredSource source) {
+                                    ReplaySourceJdbcRepository.StoredSource source, Path dependencyCache) {
         Map<UUID, Attempt> attempts = new LinkedHashMap<>();
         Instant sideStart = Instant.now();
         ExecutionWorkspace workspace;
@@ -141,7 +144,8 @@ public class ExecutionOrchestrator {
 
             Instant buildStart = Instant.now();
             SandboxResult build = sandbox.run(task(run, side, "build", properties.buildImage(),
-                    "bridge", buildMounts(workspace), ExecutionScripts.build(), properties.buildTimeout()));
+                    "bridge", buildMounts(workspace, dependencyCache), ExecutionScripts.build(),
+                    properties.buildTimeout()));
             StepStatus buildStatus = stepStatus(build);
             step(run, side, versionId, ExecutionPhase.BUILD, buildStatus, build.exitCode(),
                     elapsed(buildStart), "mvn -B -DskipTests package", build.output());
@@ -156,7 +160,7 @@ public class ExecutionOrchestrator {
 
             boolean timedOut = false;
             if (run.profile().runsTests()) {
-                timedOut |= runTests(run, sandbox, side, versionId, plan, workspace, attempts);
+                timedOut |= runTests(run, sandbox, side, versionId, plan, workspace, dependencyCache, attempts);
             }
 
             SandboxContainer app = null;
@@ -180,10 +184,12 @@ public class ExecutionOrchestrator {
 
     private boolean runTests(ExecutionDtos.RunSummary run, ExecutionSandbox sandbox, ExecutionSide side,
                              UUID versionId, ExecutionPlanRepository.PlanExecution plan,
-                             ExecutionWorkspace workspace, Map<UUID, Attempt> attempts) {
+                             ExecutionWorkspace workspace, Path dependencyCache,
+                             Map<UUID, Attempt> attempts) {
         boolean timedOut = false;
         List<SandboxMount> mounts = List.of(
-                new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, false));
+                new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, false),
+                new SandboxMount(dependencyCache, ExecutionScripts.MAVEN_REPO_DIR, false));
         for (ExecutionPlanRepository.PlannedScenario scenario : plan.scenarios()) {
             for (ExecutionPlanRepository.TestSelector selector : scenario.tests()) {
                 Optional<String> surefire = TestSelectors.toSurefire(selector.qualifiedName());
@@ -233,11 +239,15 @@ public class ExecutionOrchestrator {
             app = sandbox.start(task(run, side, "app", properties.buildImage(), network.name(),
                     List.of(new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, true)),
                     ExecutionScripts.serve(), properties.startupTimeout()));
+            if (!awaitRunning(sandbox, app)) {
+                throw new SandboxException("Application container exited during startup:\n"
+                        + sandbox.logs(app, 40));
+            }
             step(run, side, versionId, ExecutionPhase.SERVE, StepStatus.PASSED, null,
                     elapsed(start), "Application started on the internal network as " + appName, null);
         } catch (RuntimeException ex) {
             step(run, side, versionId, ExecutionPhase.SERVE, StepStatus.FAILED, null, null,
-                    "Application container failed to start: " + ex.getMessage(), null);
+                    "Application container failed to start: " + tail(ex.getMessage()), null);
             for (ExecutionPlanRepository.PlannedScenario scenario : httpScenarios) {
                 attempts.merge(scenario.id(), Attempt.skipped(
                         "SERVE_FAILED", "Application container failed to start"), Attempt::merge);
@@ -431,10 +441,27 @@ public class ExecutionOrchestrator {
         return expected;
     }
 
-    private List<SandboxMount> buildMounts(ExecutionWorkspace workspace) {
+    private List<SandboxMount> buildMounts(ExecutionWorkspace workspace, Path dependencyCache) {
         return List.of(
                 new SandboxMount(workspace.sourceDir(), ExecutionScripts.SOURCE_DIR, true),
-                new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, false));
+                new SandboxMount(workspace.workDir(), ExecutionScripts.WORK_DIR, false),
+                new SandboxMount(dependencyCache, ExecutionScripts.MAVEN_REPO_DIR, false));
+    }
+
+    /** Gives the JVM a grace period so an immediately-crashing process is detected. */
+    private boolean awaitRunning(ExecutionSandbox sandbox, SandboxContainer container) {
+        for (int attempt = 0; attempt < 6; attempt++) {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            if (!sandbox.isRunning(container)) {
+                return false;
+            }
+        }
+        return sandbox.isRunning(container);
     }
 
     private SandboxTask task(ExecutionDtos.RunSummary run, ExecutionSide side, String suffix,

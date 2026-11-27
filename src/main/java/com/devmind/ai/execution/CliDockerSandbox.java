@@ -81,6 +81,21 @@ public class CliDockerSandbox implements ExecutionSandbox {
     }
 
     @Override
+    public boolean isRunning(SandboxContainer container) {
+        SandboxResult result = execute(List.of(properties.dockerCommand(), "inspect",
+                "--format", "{{.State.Running}}", container.id()), ADMIN_TIMEOUT);
+        return !result.timedOut() && result.exitCode() == 0
+                && result.output().trim().equalsIgnoreCase("true");
+    }
+
+    @Override
+    public String logs(SandboxContainer container, int tailLines) {
+        SandboxResult result = execute(List.of(properties.dockerCommand(), "logs",
+                "--tail", Integer.toString(tailLines), container.id()), ADMIN_TIMEOUT);
+        return tail(result.output());
+    }
+
+    @Override
     public void remove(SandboxContainer container) {
         if (container == null) {
             return;

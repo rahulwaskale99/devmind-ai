@@ -104,8 +104,13 @@ public class ExecutionService {
         List<ExecutionDtos.ScenarioResultView> candidateResults = results.stream()
                 .filter(result -> result.side() == ExecutionSide.CANDIDATE)
                 .toList();
-        Set<UUID> candidateScenarioIds = new LinkedHashSet<>();
-        candidateResults.forEach(result -> candidateScenarioIds.add(result.scenarioId()));
+        Map<UUID, ExecutionDtos.ScenarioResultView> candidateByScenario = new HashMap<>();
+        candidateResults.forEach(result -> candidateByScenario.put(result.scenarioId(), result));
+        Set<UUID> verifiedScenarioIds = new LinkedHashSet<>();
+        candidateResults.stream()
+                .filter(result -> result.outcome() == Outcome.PASSED || result.outcome() == Outcome.FAILED
+                        || result.outcome() == Outcome.ERROR)
+                .forEach(result -> verifiedScenarioIds.add(result.scenarioId()));
 
         List<String> executedScenarios = new ArrayList<>();
         List<String> behaviourDifferences = new ArrayList<>();
@@ -128,9 +133,14 @@ public class ExecutionService {
 
         List<String> unverifiedScenarios = new ArrayList<>();
         for (ExecutionPlanRepository.PlannedScenario scenario : execution.scenarios()) {
-            if (!candidateScenarioIds.contains(scenario.id())) {
-                unverifiedScenarios.add(scenario.name() + ": " + unverifiedReason(scenario, run));
+            if (verifiedScenarioIds.contains(scenario.id())) {
+                continue;
             }
+            ExecutionDtos.ScenarioResultView skipped = candidateByScenario.get(scenario.id());
+            String reason = skipped != null && skipped.outcome() == Outcome.SKIPPED
+                    ? (skipped.errorCode() == null ? "not executed" : skipped.errorCode() + ": " + skipped.detail())
+                    : unverifiedReason(scenario, run);
+            unverifiedScenarios.add(scenario.name() + ": " + reason);
         }
 
         List<ExecutionDtos.TestResult> testResults = steps.stream()

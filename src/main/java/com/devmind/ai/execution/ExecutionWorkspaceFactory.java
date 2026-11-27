@@ -58,24 +58,48 @@ public class ExecutionWorkspaceFactory {
                 throw new InvalidRepositoryException("Execution source requires a pom.xml at the archive root");
             }
             makeWritable(work);
+            makeReadableTree(root, source);
             log.debug("Prepared workspace {} for version {}", root, versionId);
             return new ExecutionWorkspace(root, source, work);
         } catch (IOException | RuntimeException ex) {
-            try (var walk = Files.walk(root)) {
-                walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                    try {
-                        Files.deleteIfExists(path);
-                    } catch (IOException ignored) {
-                        // best effort cleanup of a failed workspace
-                    }
-                });
-            } catch (IOException ignored) {
-                // best effort cleanup of a failed workspace
-            }
+            delete(root);
             if (ex instanceof RuntimeException runtime) {
                 throw runtime;
             }
             throw new SandboxException("Could not prepare execution workspace", ex);
+        }
+    }
+
+    /**
+     * Shared Maven repository for both sides of one run. Jars only; no source
+     * or project state is reused between baseline and candidate builds.
+     */
+    public Path createDependencyCache(UUID runId) {
+        try {
+            Path cache = baseDirectory == null
+                    ? Files.createTempDirectory("waskel-m2-" + runId + "-")
+                    : Files.createTempDirectory(baseDirectory, "waskel-m2-" + runId + "-");
+            makeWritable(cache);
+            return cache;
+        } catch (IOException ex) {
+            throw new SandboxException("Could not create dependency cache", ex);
+        }
+    }
+
+    public void delete(Path directory) {
+        if (directory == null) {
+            return;
+        }
+        try (var walk = Files.walk(directory)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ex) {
+                    log.debug("Could not delete {}: {}", path, ex.getMessage());
+                }
+            });
+        } catch (IOException ex) {
+            log.debug("Could not clean {}: {}", directory, ex.getMessage());
         }
     }
 
@@ -154,11 +178,25 @@ public class ExecutionWorkspaceFactory {
         return path;
     }
 
-    private void makeWritable(Path work) {
+    private void makeWritable(Path directory) {
         try {
-            Files.setPosixFilePermissions(work, PosixFilePermissions.fromString("rwxrwxrwx"));
+            Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwxrwxrwx"));
         } catch (UnsupportedOperationException | IOException ex) {
             log.debug("Workspace permissions left to the host filesystem defaults: {}", ex.getMessage());
+        }
+    }
+
+    private void makeReadableTree(Path root, Path source) throws IOException {
+        try {
+            Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwxr-xr-x"));
+            try (var walk = Files.walk(source)) {
+                for (Path path : walk.toList()) {
+                    Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(
+                            Files.isDirectory(path) ? "rwxr-xr-x" : "rw-r--r--"));
+                }
+            }
+        } catch (UnsupportedOperationException ex) {
+            log.debug("Source permissions left to the host filesystem defaults: {}", ex.getMessage());
         }
     }
 }

@@ -12,6 +12,10 @@ public interface ExecutionSandbox {
 
     SandboxContainer start(SandboxTask task);
 
+    boolean isRunning(SandboxContainer container);
+
+    String logs(SandboxContainer container, int tailLines);
+
     void remove(SandboxContainer container);
 
     SandboxNetwork createInternalNetwork(String name);
