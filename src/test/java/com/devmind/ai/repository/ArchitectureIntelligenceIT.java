@@ -64,7 +64,7 @@ class ArchitectureIntelligenceIT {
                 null, Map.of("groupBy", "TYPE"));
         assertThat(typeView.get("nodeCount").asInt()).isEqualTo(10);
         JsonNode paymentService = archNode(typeView.get("nodes"), "PaymentService");
-        assertThat(paymentService.get("kind").asText()).isEqualTo("CLASS");
+        assertThat(paymentService.get("kind").asText()).isEqualTo("TYPE");
         assertThat(paymentService.get("packageName").asText()).isEqualTo("com.acme.payment");
         assertThat(paymentService.get("nodeId").isNull()).isFalse();
         UUID paymentServiceId = UUID.fromString(paymentService.get("nodeId").asText());
