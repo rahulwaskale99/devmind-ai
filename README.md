@@ -7,6 +7,25 @@ DevMind AI is a Spring Boot application with two related capabilities:
 - **Document intelligence.** Upload text, Markdown, source code or text-based PDFs; the service chunks, embeds and indexes them, then answers questions with citations. Local deterministic providers work without an API key; OpenAI-compatible providers are optional.
 - **WASKEL.** A repository ZIP is parsed into a graph of files, types, methods, calls, Spring endpoints and JPA entities. Behaviour scenarios can be captured from that graph and replayed: with execution enabled, baseline and candidate builds run in isolated containers, selected tests execute, API scenarios replay over HTTP, and the results are compared into a Change Replay Certificate.
 
+## Why I built it
+
+I built DevMind AI for developers who need to query their own engineering documents and verify where an answer came from. Engineering knowledge is spread across READMEs, API references, design notes, source files and configuration. I wanted a focused way to ask questions over that material without treating an unsupported answer as fact.
+
+I use the document side by uploading technical documents and source/configuration files, waiting for indexing to reach `READY`, then asking focused questions and checking the returned citations. When I need to understand a Java/Spring codebase structurally, I upload a repository ZIP and use WASKEL to inspect its source-linked graph. For a change, I can capture behaviour evidence, prepare a baseline/candidate replay plan and, when the optional Docker execution environment is enabled, inspect the resulting Change Replay Certificate.
+
+### Document Q&A workflow
+
+1. Upload a supported text, source, Markdown or text-based PDF file.
+2. The service validates and extracts the content, hashes it for per-user duplicate detection, chunks it and stores the chunks.
+3. An in-process background task creates embeddings; the document becomes `READY` when all chunks are indexed.
+4. A question is embedded and matched against the authenticated user's `READY` chunks in pgvector.
+5. The retrieved context is assembled for the selected chat provider, and the answer is saved with citations to its source chunks.
+
+### WASKEL workflow
+
+Upload a Java/Spring repository ZIP, safely extract supported files, analyze Java sources with JavaParser, and explore the resulting evidence-backed graph. Capture scenarios from available evidence, compare baseline and candidate versions, and optionally run selected builds, tests and HTTP scenarios in the isolated Docker environment. The certificate distinguishes executed outcomes from scenarios that remain unverified.
+
+
 <p align="center">
   <img src="https://github.com/rahulwaskale99/devmind-ai/actions/workflows/ci.yml/badge.svg" alt="CI">
 </p>
@@ -200,7 +219,7 @@ The working tree was tested on Windows with Docker Desktop and PostgreSQL 16 on 
 
 ### CI
 
-GitHub Actions run [46060227290](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46060227290) (`e1008a5`) passed **98 tests: 86 unit tests and 12 Testcontainers integration tests**. It applied Flyway V1–V7 to PostgreSQL 16 with pgvector and covered ZIP ingestion, graph queries, architecture views, replay planning, Docker-isolated builds, selected tests, HTTP replay, regression detection, certificates, field exclusions, build/serve failures, test timeout and cleanup.
+GitHub Actions run [46069633460](https://github.com/rahulwaskale99/devmind-ai/actions/runs/46069633460) (`18a2f41`) passed **98 tests: 86 unit tests and 12 Testcontainers integration tests**. It applied Flyway V1–V7 to PostgreSQL 16 with pgvector and covered ZIP ingestion, graph queries, architecture views, replay planning, Docker-isolated builds, selected tests, HTTP replay, regression detection, certificates, field exclusions, build/serve failures, test timeout and cleanup.
 
 ## Boundaries
 
@@ -208,7 +227,7 @@ GitHub Actions run [46060227290](https://github.com/rahulwaskale99/devmind-ai/ac
 - The local providers are deterministic baselines, not a general-purpose LLM.
 - Ingestion and execution dispatch are in-process; the deployment target is a single application instance.
 - Execution builds are offline and depend on an administrator-preloaded Maven cache; repositories with uncached dependencies or plugins cannot build until that cache is prepared.
-- Redis, Kafka, OCR and Git crawling are not included.
+- Redis, Kafka, AWS deployment, OCR, response streaming and automatic Git crawling are not implemented.
 
 ## Project layout
 
