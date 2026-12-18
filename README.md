@@ -1,3 +1,5 @@
+<p align="center"><a href="https://github.com/rahulwaskale99"><img src="https://raw.githubusercontent.com/rahulwaskale99/rahulwaskale99/main/gallery/signature.svg" width="145" alt="waskel_ji"></a><br><sub>devmind-ai &nbsp; · &nbsp; <a href="https://rahulwaskale99.github.io/stressframe/?guide=devmind-ai">Quick start &amp; optional AI help</a></sub></p>
+
 # DevMind AI
 
 **Document Q&A and repository analysis for Java/Spring systems.**
